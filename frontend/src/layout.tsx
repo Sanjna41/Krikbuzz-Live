@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, NavLink, useLocation } from "react-router-dom";
+import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { ArrowUpRight, Menu, X } from "lucide-react";
-
+import { useAuth } from "./AuthContext";
 export function Brand({ compact = false }: { compact?: boolean }) {
   return <Link to="/" className="brand-lockup inline-flex items-center" aria-label="Krikbuzz Live home">
     <svg viewBox="0 0 44 44" className="brand-symbol" aria-hidden="true">
@@ -21,6 +21,8 @@ const navItems = [
 
 export function Navbar() {
   const [open, setOpen] = useState(false);
+  const { user, logout } = useAuth();
+  const navigate = useNavigate();
   const toggle = useRef<HTMLButtonElement>(null);
   const { pathname } = useLocation();
   useEffect(() => { setOpen(false); }, [pathname]);
@@ -36,11 +38,34 @@ export function Navbar() {
     <NavLink key={path} to={path} end={path === "/"} onClick={() => setOpen(false)}>{label}
       {(path === "/predictions" || path === "/leaderboard") && <span className="nav-soon">Soon</span>}
     </NavLink>);
-  const accounts = <div className="account-actions">
-    <button disabled title="Account access is unavailable">Sign In</button>
-    <button disabled title="Account access is unavailable">Sign Up</button>
-    <span className="account-note">Unavailable</span>
-  </div>;
+   const accounts = (
+  <div className="account-actions">
+    {user ? (
+      <>
+        <span className="account-note">Hi, {user.name}</span>
+        <button
+          type="button"
+          onClick={() => {
+            logout();
+            navigate("/");
+            setOpen(false);
+          }}
+        >
+          Logout
+        </button>
+      </>
+    ) : (
+      <>
+        <Link to="/login" onClick={() => setOpen(false)}>
+          Sign In
+        </Link>
+        <Link to="/signup" onClick={() => setOpen(false)}>
+          Sign Up
+        </Link>
+      </>
+    )}
+  </div>
+);
   return <header className="site-header">
     <div className="shell header-inner">
       <Brand />

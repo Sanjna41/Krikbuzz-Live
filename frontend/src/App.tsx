@@ -1,3 +1,6 @@
+
+
+
 import { useEffect, useRef, useState } from "react";
 import { Link, Route, Routes, useParams } from "react-router-dom";
 import { api } from "./api";
@@ -8,6 +11,7 @@ import {
 import { useLiveFeed } from "./useLiveFeed";
 import { HomePage, MatchCentre } from "./home";
 import { Footer, InformationPage, Navbar } from "./layout";
+import { LoginPage, SignupPage } from "./auth";
 import type { Match } from "./types";
 
 function useMatches() {
@@ -100,6 +104,8 @@ export function App() {
     <main id="main" className="main-content">
       <Routes>
         <Route path="/" element={<HomePage data={data} />} />
+        <Route path="/login" element={<LoginPage />} />
+        <Route path="/signup" element={<SignupPage />} />
         <Route path="/live" element={<><div className="shell page-intro"><span className="eyebrow">CRICKET CENTRE</span><h1>Live Matches</h1><p>Follow the latest match updates.</p></div><MatchCentre data={data} mode="live" /></>} />
         <Route path="/matches" element={<><div className="shell page-intro"><span className="eyebrow">CRICKET CENTRE</span><h1>All Matches</h1></div><MatchCentre data={data} mode="all" /></>} />
         <Route path="/matches/:id" element={<div className="shell detail-page"><MatchPage data={data} /></div>} />
