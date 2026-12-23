@@ -1,0 +1,35 @@
+{
+  "name": "krikbuzz-live-web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview",
+    "test": "playwright test"
+  },
+  "dependencies": {
+    "lucide-react": "0.468.0",
+    "react": "19.1.1",
+    "react-dom": "19.1.1",
+    "react-router-dom": "6.30.1"
+  },
+  "devDependencies": {
+    "autoprefixer": "10.4.21",
+    "postcss": "8.5.6",
+    "tailwindcss": "3.4.17",
+    "@playwright/test": "1.55.0",
+    "@types/node": "22.18.1",
+    "@types/react": "19.1.12",
+    "@types/react-dom": "19.1.9",
+    "typescript": "5.9.2",
+    "vite": "6.3.6"
+  },
+  "overrides": {
+    "postcss": "8.5.6",
+    "nanoid": "3.3.11",
+    "rollup": "4.46.2",
+    "esbuild": "0.25.9"
+  }
+}

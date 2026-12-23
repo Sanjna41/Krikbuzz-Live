@@ -1,0 +1,135 @@
+"""Delivery generation and transactional scorekeeping for the simulated match."""
+from dataclasses import dataclass
+import logging
+import random
+import threading
+import time
+
+from sqlalchemy import select, text
+from sqlalchemy.engine import Connection
+from sqlalchemy.orm import Session
+
+from app.ball_models import Ball
+from app.database import SessionLocal, engine
+from app.models import Match
+
+log = logging.getLogger(__name__)
+DEMO_ID = "demo"
+LOCK_KEY = 741836219045
+BALL_INTERVAL_SECONDS = 2
+
+
+@dataclass(frozen=True)
+class Delivery:
+    runs_off_bat: int = 0
+    extras: int = 0
+    extra_type: str | None = None
+    wicket_type: str | None = None
+
+    def __post_init__(self):
+        if self.runs_off_bat < 0 or self.extras < 0:
+            raise ValueError("Runs cannot be negative")
+        if self.extra_type not in (None, "wide", "no_ball", "bye", "leg_bye"):
+            raise ValueError("Unknown extra type")
+        if (self.extra_type is None) != (self.extras == 0):
+            raise ValueError("Extras and extra type must agree")
+        if self.extra_type in ("wide", "bye", "leg_bye") and self.runs_off_bat:
+            raise ValueError("These extras cannot include bat runs")
+
+    @property
+    def legal(self) -> bool:
+        return self.extra_type not in ("wide", "no_ball")
+
+
+def random_delivery() -> Delivery:
+    roll = random.random()
+    if roll < 0.04:
+        return Delivery(extras=1, extra_type="wide")
+    if roll < 0.06:
+        return Delivery(extras=1, extra_type="no_ball")
+    if roll < 0.14:
+        return Delivery(wicket_type="caught")
+    return Delivery(runs_off_bat=random.choices([0, 1, 2, 3, 4, 6], [22, 35, 12, 2, 20, 9])[0])
+
+
+def set_simulation(db: Session, match_id: str, enabled: bool) -> None:
+    match = db.scalar(select(Match).where(Match.id == match_id).with_for_update())
+    if match is None or not match.is_demo:
+        raise ValueError("A demo match is required")
+    match.simulation_enabled = enabled
+    match.status = "scheduled" if enabled else "paused"
+
+
+def append_delivery(db: Session, match_id: str, delivery: Delivery) -> Ball | None:
+    """Call within a transaction. The match row serializes writers and controls."""
+    match = db.scalar(select(Match).where(Match.id == match_id).with_for_update())
+    if match is None or not match.is_demo or not match.simulation_enabled:
+        return None
+    previous = db.scalar(select(Ball).where(Ball.match_id == match_id).order_by(Ball.seq.desc()).limit(1))
+    seq = previous.seq + 1 if previous else 1
+    innings = previous.innings if previous else 1
+    runs = previous.innings_runs if previous else 0
+    wickets = previous.innings_wickets if previous else 0
+    legal = previous.legal_balls if previous else 0
+    if legal >= 120 or wickets >= 10:
+        innings += 1
+        runs = wickets = legal = 0
+    ball = Ball(
+        match_id=match_id, seq=seq, innings=innings,
+        over_number=legal // 6, ball_number=legal % 6 + 1,
+        runs_off_bat=delivery.runs_off_bat, extras=delivery.extras,
+        extra_type=delivery.extra_type, total_runs=delivery.runs_off_bat + delivery.extras,
+        is_legal=delivery.legal, is_wicket=delivery.wicket_type is not None,
+        wicket_type=delivery.wicket_type,
+        innings_runs=runs + delivery.runs_off_bat + delivery.extras,
+        innings_wickets=wickets + int(delivery.wicket_type is not None),
+        legal_balls=legal + int(delivery.legal),
+    )
+    match.status = "live"
+    db.add(ball)
+    db.flush()
+    return ball
+
+
+def acquire_worker_lock(connection: Connection) -> bool:
+    acquired = bool(connection.scalar(text("SELECT pg_try_advisory_lock(:key)"), {"key": LOCK_KEY}))
+    connection.commit()
+    return acquired
+
+
+def release_worker_lock(connection: Connection) -> None:
+    connection.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": LOCK_KEY})
+    connection.commit()
+
+
+def run_worker(stop: threading.Event | None = None) -> None:
+    """Run as one dedicated process. A second process exits if the lock is held."""
+    stop = stop or threading.Event()
+    with engine.connect() as connection:
+        if not acquire_worker_lock(connection):
+            log.info("Demo worker already running")
+            return
+        try:
+            log.info("Demo worker started")
+            while not stop.is_set():
+                started = time.monotonic()
+                # Use the same database connection that owns the advisory lock.
+                with Session(bind=connection) as db, db.begin():
+                    append_delivery(db, DEMO_ID, random_delivery())
+                stop.wait(max(0, BALL_INTERVAL_SECONDS - (time.monotonic() - started)))
+        except Exception:
+            log.exception("Demo worker stopped after a database or simulation error")
+            connection.invalidate()
+            raise
+        finally:
+            if not connection.invalidated:
+                release_worker_lock(connection)
+            log.info("Demo worker stopped")
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    try:
+        run_worker()
+    except KeyboardInterrupt:
+        pass

@@ -1,0 +1,143 @@
+
+from fastapi import Depends, FastAPI, HTTPException, status
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+from app.dependencies import get_current_user, require_admin
+
+from app.database import get_db
+from app.ball_routes import router as ball_router
+from app.realtime import router as realtime_router
+from app.score_routes import router as score_router
+from app.simulation import DEMO_ID, set_simulation
+from app.models import Match, User
+
+from app.schemas import (
+    MatchResponse,
+    SignupRequest,
+    LoginRequest,
+    AuthResponse,
+    UserResponse,
+    SimulateRequest,
+)
+
+
+
+from app.security import hash_password, verify_password
+from app.auth import create_access_token
+
+app = FastAPI(title="Krikbuzz Live", version="0.1.0")
+app.include_router(ball_router)
+app.include_router(realtime_router)
+app.include_router(score_router)
+
+
+@app.get("/api/health")
+def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.get("/api/matches", response_model=list[MatchResponse])
+def list_matches(db: Session = Depends(get_db)):
+    return db.scalars(
+        select(Match).order_by(Match.is_demo.desc(), Match.id)
+    ).all()
+
+
+@app.post(
+    "/api/auth/signup",
+    response_model=AuthResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def signup(data: SignupRequest, db: Session = Depends(get_db)):
+    existing_user = db.scalar(
+        select(User).where(User.email == data.email)
+    )
+
+    if existing_user:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Email is already registered",
+        )
+
+    user = User(
+        name=data.name,
+        email=data.email,
+        password_hash=hash_password(data.password),
+        role="fan",
+    )
+
+    try:
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Email is already registered",
+        )
+
+    token = create_access_token(user.id)
+
+    return AuthResponse(
+        token=token,
+        user=UserResponse.model_validate(user),
+    )
+
+
+@app.post("/api/auth/login", response_model=AuthResponse)
+def login(data: LoginRequest, db: Session = Depends(get_db)):
+    user = db.scalar(
+        select(User).where(User.email == data.email)
+    )
+
+    if user is None or not verify_password(
+        data.password, user.password_hash
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    token = create_access_token(user.id)
+
+    return AuthResponse(
+        token=token,
+        user=UserResponse.model_validate(user),
+    )
+
+
+
+@app.post("/api/matches/{match_id}/simulate")
+def simulate_match(
+    match_id: str,
+    data: SimulateRequest,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    match = db.get(Match, match_id)
+
+    if match is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Match not found",
+        )
+
+    if not match.is_demo:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Simulation is only available for demo matches",
+        )
+
+    if match_id != DEMO_ID:
+        raise HTTPException(status_code=400, detail="Only the demo match is simulated")
+    set_simulation(db, match_id, data.action == "start")
+    db.commit()
+
+    return {
+        "message": f"Simulation {data.action} request accepted",
+        "match_id": match_id,
+        "action": data.action,
+    }
