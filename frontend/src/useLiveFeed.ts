@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, socketUrl } from "./api";
 import type { Ball, Connection } from "./types";
+import { useAuth } from "./AuthContext";
 
 type Mode = "snapshot" | "history";
 interface FeedState {
@@ -19,6 +20,7 @@ const initial: FeedState = {
 };
 
 export function useLiveFeed(id: string, mode: Mode) {
+  const { token } = useAuth();
   const [state, setState] = useState<FeedState>(initial);
   const [attempt, setAttempt] = useState(0);
   const loadOlderRef = useRef<() => void>(() => {});
@@ -45,28 +47,85 @@ export function useLiveFeed(id: string, mode: Mode) {
       timer = setTimeout(() => { timer = undefined; connect(); }, delay);
     }
 
+
     function connect() {
       if (disposed || !initialized || socket || !navigator.onLine) {
-        if (!disposed && !navigator.onLine) setState(s => ({ ...s, connection: "DISCONNECTED" }));
+        if (!disposed && !navigator.onLine) {
+          setState(s => ({ ...s, connection: "DISCONNECTED" }));
+        }
         return;
       }
+
+      if (!token) {
+        setState(s => ({
+          ...s,
+          connection: "DISCONNECTED",
+          error: "Please sign in to watch live matches.",
+        }));
+        return;
+      }
+
       setState(s => ({ ...s, connection: "RECONNECTING" }));
+
       const ws = new WebSocket(socketUrl(id, last));
       socket = ws;
+      let authenticated = false;
+
       ws.onopen = () => {
         if (disposed || socket !== ws) return;
-        failures = 0;
-        setState(s => ({ ...s, connection: "LIVE" }));
+
+        ws.send(JSON.stringify({
+          type: "auth",
+          token,
+        }));
       };
+
       ws.onmessage = message => {
         if (disposed || socket !== ws) return;
+
         try {
-          const event = JSON.parse(String(message.data)) as Ball & { type?: string };
-          if (event.type !== "ball" || event.match_id !== id ||
-              !Number.isSafeInteger(event.seq) || event.seq <= 0) return;
+          const event = JSON.parse(String(message.data));
+
+          if (event.type === "ready") {
+            authenticated = true;
+            failures = 0;
+
+            setState(s => ({
+              ...s,
+              connection: "LIVE",
+              error: null,
+            }));
+            return;
+          }
+
+          if (!authenticated) {
+            ws.close();
+            return;
+          }
+
+          if (event.type === "error") {
+            ws.close();
+            return;
+          }
+
+          if (
+            event.type !== "ball" ||
+            event.match_id !== id ||
+            !Number.isSafeInteger(event.seq) ||
+            event.seq <= 0
+          ) {
+            return;
+          }
+
           if (event.seq <= last) return;
-          if (event.seq !== last + 1) { ws.close(); return; }
+
+          if (event.seq !== last + 1) {
+            ws.close();
+            return;
+          }
+
           last = event.seq;
+
           setState(s => ({
             ...s,
             balls: mode === "snapshot" ? [event] : [...s.balls, event],
@@ -75,14 +134,26 @@ export function useLiveFeed(id: string, mode: Mode) {
           ws.close();
         }
       };
+
       ws.onerror = () => ws.close();
-      ws.onclose = () => {
+
+      ws.onclose = event => {
         if (socket !== ws) return;
+
         socket = null;
+
+        if (event.code === 1008) {
+          setState(s => ({
+            ...s,
+            connection: "DISCONNECTED",
+            error: "Live connection rejected. Please sign in again or refresh the match.",
+          }));
+          return;
+        }
+
         schedule();
       };
     }
-
     async function load() {
       if (loading || disposed) return;
       loading = true;
@@ -158,7 +229,7 @@ export function useLiveFeed(id: string, mode: Mode) {
         socket.close();
       }
     };
-  }, [id, mode, attempt]);
+  }, [id, mode, attempt, token]);
 
   return { ...state, retry: () => setAttempt(n => n + 1), loadOlder: () => loadOlderRef.current() };
 }

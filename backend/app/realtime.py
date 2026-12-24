@@ -3,13 +3,17 @@ import asyncio
 from dataclasses import dataclass, field
 import logging
 
+import anyio
 from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
 from sqlalchemy import func, select
+
+import jwt
+from app.auth import decode_access_token
 
 from app.ball_models import Ball
 from app.ball_routes import BallResponse
 from app.database import SessionLocal
-from app.models import Match
+from app.models import Match, User
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -73,6 +77,8 @@ class LiveManager:
                 del self.hubs[hub.match_id]
             if hub.task is not None:
                 hub.task.cancel()
+                return hub.task
+        return None
 
     async def _poll(self, hub: Hub):
         try:
@@ -140,6 +146,49 @@ async def watch_disconnect(websocket: WebSocket):
             return
 
 
+async def authenticate_websocket(websocket: WebSocket) -> bool:
+    """Authenticate a WebSocket using its first JSON message."""
+
+    try:
+        message = await asyncio.wait_for(
+            websocket.receive_json(),
+            timeout=8,
+        )
+    except (asyncio.TimeoutError, ValueError, WebSocketDisconnect):
+        return False
+
+    if not isinstance(message, dict):
+        return False
+
+    if message.get("type") != "auth":
+        return False
+
+    token = message.get("token")
+
+    if not isinstance(token, str) or not token:
+        return False
+
+    try:
+        payload = decode_access_token(token)
+        user_id = int(payload["sub"])
+
+        if user_id <= 0:
+            return False
+
+    except (
+        jwt.InvalidTokenError,
+        KeyError,
+        ValueError,
+        TypeError,
+    ):
+        return False
+
+    def user_exists():
+        with SessionLocal() as db:
+            return db.get(User, user_id) is not None
+
+    return await asyncio.to_thread(user_exists)
+
 @router.websocket("/ws")
 async def websocket_balls(
     websocket: WebSocket,
@@ -149,38 +198,73 @@ async def websocket_balls(
     await websocket.accept()
     hub = queue = None
     tasks = []
+
     try:
         if not await asyncio.to_thread(manager.store.exists, match_id):
             await websocket.close(code=1008, reason="Match not found")
             return
+
+        # Authenticate before registering or sending any ball data.
+        if not await authenticate_websocket(websocket):
+            await websocket.close(
+                code=1008,
+                reason="Authentication failed",
+            )
+            return
+
+
         hub, queue = manager.register(match_id)
-        # The hub establishes its cursor first. The replay cutoff is then read
-        # after registration, while the hub buffers committed live events.
+
         await asyncio.shield(hub.ready)
         cutoff = await asyncio.to_thread(manager.store.latest, match_id)
+
         if since > cutoff:
-            await websocket.close(code=1008, reason="Sequence is ahead of the match")
+            await websocket.close(
+                code=1008,
+                reason="Sequence is ahead of the match",
+            )
             return
+        await websocket.send_json({"type": "ready"})
+
         tasks = [
-            asyncio.create_task(stream(websocket, match_id, queue, since, cutoff)),
+            asyncio.create_task(
+                stream(websocket, match_id, queue, since, cutoff)
+            ),
             asyncio.create_task(watch_disconnect(websocket)),
         ]
-        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+
+        done, _ = await asyncio.wait(
+            tasks,
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+
         for task in done:
             task.result()
+
     except WebSocketDisconnect:
         pass
+
     except Exception:
         log.exception("WebSocket stream failed for match %s", match_id)
         try:
             await websocket.close(code=1011)
         except RuntimeError:
             pass
+
     finally:
-        # Unregister before awaiting cleanup, which may itself be cancelled.
+        poll_task = None
+
         if hub is not None and queue is not None:
-            manager.unregister(hub, queue)
+            poll_task = manager.unregister(hub, queue)
+
         for task in tasks:
             task.cancel()
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
+
+        pending = [
+            *tasks,
+            *([poll_task] if poll_task is not None else []),
+        ]
+
+        if pending:
+            with anyio.CancelScope(shield=True):
+                await asyncio.gather(*pending, return_exceptions=True)
