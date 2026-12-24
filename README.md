@@ -141,3 +141,30 @@ The Vite proxy uses `BACKEND_URL` for development. Optionally set
 WebSocket endpoint such as `wss://example.com/ws`. Separate API origins require
 the backend to allow the frontend origin. Leave these empty for same-origin
 routing. Frontend environment variables are public.
+
+# Step 8 — Match intelligence
+
+Apply the latest Alembic migration before starting the commentary worker:
+
+```powershell
+Set-Location backend
+..\.venv\Scripts\python.exe -m alembic upgrade head
+..\.venv\Scripts\python.exe -m app.commentary_worker
+```
+
+Run the worker as a separate supervised process alongside the API and demo
+simulator. In a deployment, use the same PostgreSQL database and environment
+configuration for all three processes. Restart the worker automatically if it
+exits. The API and simulator do not wait for Gemini or require the worker to
+serve scores and live balls.
+
+Configure `GEMINI_API_KEY` and, if needed, `GEMINI_MODEL` in the environment.
+The worker discovers committed balls without commentary on startup.
+PostgreSQL transaction locks coordinate multiple workers. A provider failure
+stores a factual fallback and schedules another attempt with increasing delay,
+up to five minutes. A successful retry updates the same record.
+
+The match feed reads commentary separately from the existing ball and WebSocket
+APIs. Ask the Match uses stored delivery facts and allows Gemini to select only
+verified wording. Unsupported statistics are reported as unavailable. If
+question classification is unavailable, the endpoint returns a service error.

@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { ArrowUpRight } from "lucide-react";
 import type { Ball, Connection, Match } from "./types";
 import { useLiveFeed } from "./useLiveFeed";
+import { useCommentary } from "./useCommentary";
 
 export function ConnectionStatus({ status }: { status: Connection }) {
   return <span className={`connection connection-${status.toLowerCase()}`} role="status">
@@ -110,6 +111,7 @@ export function BallByBallFeed({ balls, hasOlder, olderLoading, olderError, load
   const inningsList = [...new Set(balls.map(b => b.innings))].reverse();
   const filtered = innings === "all" ? balls : balls.filter(b => b.innings === Number(innings));
   const visible = (showAll ? filtered : filtered.slice(-18)).slice().reverse();
+  const commentary = useCommentary(visible[0]?.match_id, visible.at(-1)?.seq, visible[0]?.seq);
   return <section className="panel feed-panel" aria-labelledby="feed-title">
     <div className="panel-heading">
       <div><span className="eyebrow">DELIVERY LOG</span><h2 id="feed-title">Ball-by-ball feed</h2></div>
@@ -132,6 +134,8 @@ export function BallByBallFeed({ balls, hasOlder, olderLoading, olderError, load
             <span>Innings {ball.innings} · Over {ball.over_number}.{ball.ball_number}
               {ball.extras ? ` · ${ball.extras} ${ball.extras === 1 ? "extra" : "extras"}` : ""}
               {ball.wicket_type ? ` · ${ball.wicket_type}` : ""}</span>
+            {commentary.get(ball.seq)?.innings === ball.innings &&
+              <span>{commentary.get(ball.seq)?.source === "ai" ? "AI commentary" : "Match commentary"} · {commentary.get(ball.seq)?.text}</span>}
           </div>
           {index === 0 && ball.seq === balls.at(-1)?.seq && <span className="latest-label">LATEST</span>}
         </li>)}

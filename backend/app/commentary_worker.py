@@ -1,0 +1,90 @@
+"""Run independently with python -m app.commentary_worker."""
+from datetime import datetime, timedelta, timezone
+import logging
+import threading
+
+from sqlalchemy import case, or_, select, text
+
+from app.ball_models import Ball
+from app.commentary_models import BallCommentary
+from app.database import SessionLocal
+from app.match_intelligence import commentary_options, generate_commentary
+
+log = logging.getLogger(__name__)
+LOCK_NAMESPACE = 18008008
+POLL_SECONDS = 1
+
+
+def process_ball(sessions, ball_id: int, generate=None) -> bool:
+    """The transaction lock is released on commit, rollback, or worker death."""
+    generate = generate or generate_commentary
+    with sessions.begin() as db:
+        acquired = db.scalar(text("SELECT pg_try_advisory_xact_lock(:ns, :id)"),
+                             {"ns": LOCK_NAMESPACE, "id": ball_id})
+        if not acquired:
+            return False
+        ball = db.get(Ball, ball_id)
+        if ball is None:
+            return False
+        row = db.get(BallCommentary, ball_id)
+        now = datetime.now(timezone.utc)
+        if row and (row.source == "ai" or (row.next_attempt_at and row.next_attempt_at > now)):
+            return False
+        try:
+            wording = generate(ball)
+            if wording not in commentary_options(ball):
+                raise ValueError("Unverified commentary")
+            source = "ai"
+        except Exception as exc:
+            log.warning("Using commentary fallback for ball %s (%s)", ball_id, type(exc).__name__)
+            wording = commentary_options(ball)[0]
+            source = "fallback"
+        attempts = row.attempts + 1 if row else 1
+        if row is None:
+            row = BallCommentary(ball_id=ball_id)
+            db.add(row)
+        row.text = wording
+        row.source = source
+        row.attempts = attempts
+        row.updated_at = now
+        row.next_attempt_at = now + timedelta(seconds=min(300, 15 * 2 ** min(attempts - 1, 5)))
+        if source == "ai":
+            row.next_attempt_at = None
+        return True
+
+
+def run_batch(sessions=SessionLocal) -> int:
+    now = datetime.now(timezone.utc)
+    with sessions() as db:
+        ids = list(db.scalars(select(Ball.id).outerjoin(BallCommentary, BallCommentary.ball_id == Ball.id)
+            .where(or_(BallCommentary.ball_id.is_(None),
+                       (BallCommentary.source == "fallback") & (BallCommentary.next_attempt_at <= now)))
+            .order_by(case((BallCommentary.ball_id.is_(None), 0), else_=1), Ball.id).limit(32)))
+    count = 0
+    for ball_id in ids:
+        try:
+            count += int(process_ball(sessions, ball_id))
+        except Exception as exc:
+            # A database or unexpected worker error leaves the transaction recoverable.
+            log.warning("Commentary processing failed for ball %s (%s)", ball_id, type(exc).__name__)
+    return count
+
+
+def run_worker(stop=None):
+    stop = stop or threading.Event()
+    while not stop.is_set():
+        try:
+            count = run_batch()
+        except Exception as exc:
+            log.warning("Commentary scan failed (%s)", type(exc).__name__)
+            count = 0
+        if not count:
+            stop.wait(POLL_SECONDS)
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    try:
+        run_worker()
+    except KeyboardInterrupt:
+        pass

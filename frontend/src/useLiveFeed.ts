@@ -61,15 +61,11 @@ export function useLiveFeed(id: string, mode: Mode) {
 
       const ws = new WebSocket(socketUrl(id, last));
       socket = ws;
-      let authenticated = false;
+      let ready = false;
 
       ws.onopen = () => {
         if (disposed || socket !== ws) return;
-
-        ws.send(JSON.stringify({
-          type: "auth",
-          token,
-        }));
+        ws.send(JSON.stringify(token ? { type: "auth", token } : { type: "auth" }));
       };
 
       ws.onmessage = message => {
@@ -79,7 +75,7 @@ export function useLiveFeed(id: string, mode: Mode) {
           const event = JSON.parse(String(message.data));
 
           if (event.type === "ready") {
-            authenticated = true;
+            ready = true;
             failures = 0;
 
             setState(s => ({
@@ -90,7 +86,7 @@ export function useLiveFeed(id: string, mode: Mode) {
             return;
           }
 
-          if (!authenticated) {
+          if (!ready) {
             ws.close();
             return;
           }

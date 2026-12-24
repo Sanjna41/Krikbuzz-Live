@@ -88,7 +88,7 @@ export function MatchCentre({ data, mode = "home" }: { data: MatchData; mode?: "
 const features = [
   { icon: Activity, title: "Ball-by-Ball Updates", text: "Follow every delivery as it happens.", ready: true },
   { icon: Sparkles, title: "AI Commentary", text: "Get intelligent match insights.", ready: false },
-  { icon: Target, title: "Smart Predictions", text: "Predict match moments and compete with fans.", ready: false },
+  { icon: Target, title: "Smart Predictions", text: "Predict over totals and compete with fans.", ready: true },
   { icon: MessageCircle, title: "Live Fan Community", text: "Connect with other cricket fans.", ready: false },
 ];
 
@@ -109,15 +109,15 @@ function HowSection() {
   const steps = [
     { icon: Crosshair, title: "Choose your match", text: "Explore the match centre and open a scorecard." },
     { icon: BarChart3, title: "Follow every delivery", text: "Watch the score and ball feed update live." },
-    { icon: Trophy, title: "Interact and explore", text: "Predictions and insights are coming soon.", soon: true },
+    { icon: Trophy, title: "Predict and compete", text: "Pick the next over's runs and follow the leaderboard." },
   ];
   return <section className="shell editorial-section how-section" aria-labelledby="how-title">
     <span className="eyebrow"><CirclePlay size={14} /> GETTING STARTED</span>
     <h2 id="how-title">How it works</h2>
-    <div className="steps-grid grid grid-cols-1 md:grid-cols-3 gap-4">{steps.map(({ icon: Icon, title, text, soon }, i) =>
+    <div className="steps-grid grid grid-cols-1 md:grid-cols-3 gap-4">{steps.map(({ icon: Icon, title, text }, i) =>
       <article className="step-card" key={title}>
         <div className="step-top"><span className="step-number">0{i + 1}</span><Icon size={22} /></div>
-        <h3>{title}</h3><p>{text}</p>{soon && <span className="feature-state">Coming soon</span>}
+        <h3>{title}</h3><p>{text}</p>
       </article>)}</div>
   </section>;
 }

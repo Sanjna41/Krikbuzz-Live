@@ -13,13 +13,9 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 from app import realtime
 from app.database import Base
 from app.main import app
-from app.models import Match, User
 from app.auth import create_access_token
+from app.models import Match, User
 from app.simulation import Delivery, append_delivery
-
-from datetime import datetime, timedelta, timezone
-import jwt
-from app.config import get_settings
 
 @pytest.fixture
 def store(monkeypatch):
@@ -37,20 +33,8 @@ def store(monkeypatch):
         with sessions.begin() as db:
             db.add(Match(id="demo", team_a="A", team_b="B", status="scheduled",
                         is_demo=True, simulation_enabled=True))
-            db.add_all([
-                User(
-                    name="Test Fan",
-                    email="fan@test.example",
-                    password_hash="test-password-hash",
-                    role="fan",
-                ),
-                User(
-                    name="Test Admin",
-                    email="admin@test.example",
-                    password_hash="test-password-hash",
-                    role="admin",
-                ),
-            ])
+            db.add_all([User(name="Test Fan", email="fan@example.com", password_hash="fixture", role="fan"),
+                        User(name="Test Admin", email="admin@example.com", password_hash="fixture", role="admin")])
         monkeypatch.setattr(realtime, "SessionLocal", sessions)
         yield sessions
     finally:
@@ -58,15 +42,17 @@ def store(monkeypatch):
             conn.execute(DropSchema(schema, cascade=True))
         root.dispose()
 
-def token_for(sessions, email):
-    with sessions() as db:
-        user = db.query(User).filter_by(email=email).one()
+def ready(ws, token=None):
+    ws.send_json({"type": "auth", "token": token} if token is not None else {"type": "auth"})
+    assert ws.receive_json() == {"type": "ready"}
+
+
+def token_for(store, role):
+    with store() as db:
+        user = db.query(User).filter_by(role=role).one()
         return create_access_token(user.id)
 
 
-def authenticate(ws, token):
-    ws.send_json({"type": "auth", "token": token})
-    assert ws.receive_json() == {"type": "ready"}
 def add_balls(sessions, count):
     with sessions.begin() as db:
         for _ in range(count):
@@ -95,7 +81,7 @@ def test_replay_buffers_new_balls_and_recovers_from_queue_overflow(store, monkey
     try:
         with TestClient(app) as client:
             with client.websocket_connect("/ws?matchId=demo&since=0") as ws:
-                authenticate(ws, token_for(store, "fan@test.example"))
+                ready(ws)
                 assert entered.wait(timeout=10)
                 add_balls(store, 3)
                 assert observed.wait(timeout=10)
@@ -110,7 +96,7 @@ def test_replay_buffers_new_balls_and_recovers_from_queue_overflow(store, monkey
                 add_balls(store, 1)
                 assert ws.receive_json()["seq"] == 7
             with client.websocket_connect("/ws?matchId=demo&since=2") as ws:
-                authenticate(ws, token_for(store, "fan@test.example"))
+                ready(ws)
                 assert [ws.receive_json()["seq"] for _ in range(5)] == [3, 4, 5, 6, 7]
     finally:
         release.set()
@@ -129,7 +115,7 @@ def test_invalid_match_and_future_sequence(store):
             with client.websocket_connect(
                 "/ws?matchId=demo&since=1"
             ) as ws:
-                authenticate(ws, token_for(store, "fan@test.example"))
+                ready(ws)
                 ws.receive_json()
         assert exc.value.code == 1008
 
@@ -141,24 +127,39 @@ def test_invalid_match_and_future_sequence(store):
         assert exc.value.code == 1008
 
 
-def test_missing_authentication_is_rejected(store):
+def test_public_client_receives_replay_without_authentication(store):
+    add_balls(store, 2)
     with TestClient(app) as client:
-        with client.websocket_connect(
-            "/ws?matchId=demo&since=0"
-        ) as ws:
-            with pytest.raises(WebSocketDisconnect) as exc:
-                ws.receive_json()
+        with client.websocket_connect("/ws?matchId=demo&since=0") as ws:
+            ready(ws)
+            assert [ws.receive_json()["seq"] for _ in range(2)] == [1, 2]
 
-            assert exc.value.code == 1008
 
-def test_invalid_and_malformed_authentication_is_rejected(store):
+def test_fan_and_admin_authenticate_and_reconnect(store):
+    add_balls(store, 3)
     with TestClient(app) as client:
-        for message in (
-            "not-json",
-            {"type": "auth"},
-            {"type": "wrong", "token": "anything"},
-            {"type": "auth", "token": "invalid-token"},
-        ):
+        for role in ("fan", "admin"):
+            with client.websocket_connect("/ws?matchId=demo&since=1") as ws:
+                ready(ws, token_for(store, role))
+                assert [ws.receive_json()["seq"] for _ in range(2)] == [2, 3]
+
+
+def test_invalid_credentials_are_rejected_before_replay(store):
+    from datetime import datetime, timedelta, timezone
+    import jwt
+    from app.config import get_settings
+
+    settings = get_settings()
+    expired = jwt.encode({"sub": "1", "exp": datetime.now(timezone.utc) - timedelta(minutes=1)},
+                         settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
+    unknown = create_access_token(2147483647)
+    add_balls(store, 1)
+    messages = ["not-json", {"type": "wrong"}, [], {"type": "auth", "token": None},
+                {"type": "auth", "token": ""}, {"type": "auth", "token": "invalid"},
+                {"type": "auth", "token": expired}, {"type": "auth", "token": unknown},
+                {"type": "auth", "user_id": 1}]
+    with TestClient(app) as client:
+        for message in messages:
             with pytest.raises(WebSocketDisconnect) as exc:
                 with client.websocket_connect("/ws?matchId=demo&since=0") as ws:
                     if isinstance(message, str):
@@ -169,50 +170,22 @@ def test_invalid_and_malformed_authentication_is_rejected(store):
             assert exc.value.code == 1008
 
 
-def test_expired_token_is_rejected(store):
-    settings = get_settings()
-    expired_token = jwt.encode(
-        {
-            "sub": "1",
-            "exp": datetime.now(timezone.utc) - timedelta(minutes=1),
-        },
-        settings.jwt_secret_key,
-        algorithm=settings.jwt_algorithm,
-    )
-
+def test_handshake_timeout_rejects_without_streaming(store, monkeypatch):
+    monkeypatch.setattr(realtime, "AUTH_TIMEOUT_SECONDS", 0.1)
+    add_balls(store, 1)
     with TestClient(app) as client:
         with pytest.raises(WebSocketDisconnect) as exc:
             with client.websocket_connect("/ws?matchId=demo&since=0") as ws:
-                ws.send_json({"type": "auth", "token": expired_token})
                 ws.receive_json()
         assert exc.value.code == 1008
-
-
-def test_unknown_user_token_is_rejected(store):
-    token = create_access_token(999999)
-
-    with TestClient(app) as client:
-        with pytest.raises(WebSocketDisconnect) as exc:
-            with client.websocket_connect("/ws?matchId=demo&since=0") as ws:
-                ws.send_json({"type": "auth", "token": token})
-                ws.receive_json()
-        assert exc.value.code == 1008
-
-
-def test_fan_and_admin_can_authenticate(store):
-    with TestClient(app) as client:
-        for email in ("fan@test.example", "admin@test.example"):
-            with client.websocket_connect("/ws?matchId=demo&since=0") as ws:
-                authenticate(ws, token_for(store, email))
-
 
 
 def test_disconnect_does_not_interrupt_other_subscribers(store):
     with TestClient(app) as client:
         with client.websocket_connect("/ws?matchId=demo&since=0") as survivor:
-            authenticate(survivor, token_for(store, "fan@test.example"))
+            ready(survivor)
             with client.websocket_connect("/ws?matchId=demo&since=0") as other:
-                authenticate(other, token_for(store, "fan@test.example"))
+                ready(other)
                 add_balls(store, 1)
                 assert survivor.receive_json()["seq"] == 1
                 assert other.receive_json()["seq"] == 1
@@ -245,21 +218,12 @@ def test_fifty_clients_receive_ordered_live_updates(store):
         assert server.started
 
         async def exercise():
-            fan_token = token_for(store, "fan@test.example")
-
             async with AsyncExitStack() as stack:
                 sockets = [await stack.enter_async_context(
                     connect(f"ws://127.0.0.1:{port}/ws?matchId=demo&since=1")
                 ) for _ in range(50)]
 
-                await asyncio.gather(*(
-                    ws.send(json.dumps({
-                        "type": "auth",
-                        "token": fan_token,
-                    }))
-                    for ws in sockets
-                ))
-
+                await asyncio.gather(*(ws.send(json.dumps({"type": "auth"})) for ws in sockets))
                 ready_messages = await asyncio.gather(*(
                     asyncio.wait_for(ws.recv(), timeout=10)
                     for ws in sockets

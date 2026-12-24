@@ -12,6 +12,8 @@ import { useLiveFeed } from "./useLiveFeed";
 import { HomePage, MatchCentre } from "./home";
 import { Footer, InformationPage, Navbar } from "./layout";
 import { LoginPage, SignupPage } from "./auth";
+import { PredictionPage, PredictionPanel } from "./predictions";
+import { CommunityPanel } from "./community";
 import type { Match } from "./types";
 
 function useMatches() {
@@ -74,6 +76,8 @@ function MatchDetail({ match }: { match: Match }) {
           <BallByBallFeed key={match.id} balls={feed.balls} hasOlder={feed.hasOlder}
             olderLoading={feed.olderLoading} olderError={feed.olderError} loadOlder={feed.loadOlder} />
           <aside className="side-panel">
+            <PredictionPanel matchId={match.id} latestSeq={ball?.seq} />
+            <CommunityPanel key={match.id} matchId={match.id} />
             <RecentOvers balls={feed.balls} />
             <section className="panel match-info">
               <span className="eyebrow">MATCH DETAILS</span><h2>Match info</h2>
@@ -109,7 +113,9 @@ export function App() {
         <Route path="/live" element={<><div className="shell page-intro"><span className="eyebrow">CRICKET CENTRE</span><h1>Live Matches</h1><p>Follow the latest match updates.</p></div><MatchCentre data={data} mode="live" /></>} />
         <Route path="/matches" element={<><div className="shell page-intro"><span className="eyebrow">CRICKET CENTRE</span><h1>All Matches</h1></div><MatchCentre data={data} mode="all" /></>} />
         <Route path="/matches/:id" element={<div className="shell detail-page"><MatchPage data={data} /></div>} />
-        {["predictions", "leaderboard", "about", "contact", "privacy", "terms"].map(page =>
+        <Route path="/predictions" element={<PredictionPage matches={data.matches} />} />
+        <Route path="/leaderboard" element={<PredictionPage matches={data.matches} leaderboardOnly />} />
+        {["about", "contact", "privacy", "terms"].map(page =>
           <Route key={page} path={`/${page}`} element={<InformationPage page={page} />} />)}
         <Route path="*" element={<div className="shell detail-page"><EmptyState title="Page not found">Use the navigation to return to the cricket centre.</EmptyState></div>} />
       </Routes>

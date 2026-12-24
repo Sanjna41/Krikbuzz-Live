@@ -4,12 +4,12 @@ from dataclasses import dataclass, field
 import logging
 
 import anyio
+import jwt
 from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
 from sqlalchemy import func, select
 
-import jwt
-from app.auth import decode_access_token
 
+from app.auth import decode_access_token
 from app.ball_models import Ball
 from app.ball_routes import BallResponse
 from app.database import SessionLocal
@@ -20,6 +20,7 @@ router = APIRouter()
 POLL_SECONDS = 0.25
 BATCH_SIZE = 256
 QUEUE_SIZE = 256
+AUTH_TIMEOUT_SECONDS = 8
 
 
 class BallStore:
@@ -147,51 +148,38 @@ async def watch_disconnect(websocket: WebSocket):
 
 
 
-async def authenticate_websocket(websocket: WebSocket) -> bool:
-    """Allow public viewing; validate tokens when provided."""
-
-    try:
-        message = await asyncio.wait_for(
-            websocket.receive_json(),
-            timeout=8,
-        )
-    except (asyncio.TimeoutError, ValueError, WebSocketDisconnect):
+def valid_websocket_token(token: str) -> bool:
+    """Validate a supplied access token and confirm its user still exists."""
+    if not isinstance(token, str) or not token or len(token) > 8192 or token.strip() != token:
         return False
-
-    if not isinstance(message, dict):
-        return False
-
-    if message.get("type") != "auth":
-        return False
-
-    token = message.get("token")
-
-    if token is None:
-        return True
-
-    if not isinstance(token, str) or not token:
-        return False
-
     try:
         payload = decode_access_token(token)
-        user_id = int(payload["sub"])
-
-        if user_id <= 0:
+        subject = payload.get("sub")
+        if (type(payload.get("exp")) is not int or not isinstance(subject, str)
+                or not subject.isascii() or not subject.isdecimal() or len(subject) > 10):
             return False
-
-    except (
-        jwt.InvalidTokenError,
-        KeyError,
-        ValueError,
-        TypeError,
-    ):
+        user_id = int(subject)
+        if not 0 < user_id <= 2147483647:
+            return False
+    except (jwt.InvalidTokenError, KeyError, ValueError, TypeError, OverflowError):
         return False
+    with SessionLocal() as db:
+        return db.get(User, user_id) is not None
 
-    def user_exists():
-        with SessionLocal() as db:
-            return db.get(User, user_id) is not None
 
-    return await asyncio.to_thread(user_exists)
+async def authenticate_websocket(websocket: WebSocket) -> bool:
+    try:
+        message = await asyncio.wait_for(websocket.receive_json(), timeout=AUTH_TIMEOUT_SECONDS)
+    except (asyncio.TimeoutError, ValueError, TypeError, KeyError):
+        return False
+    if not isinstance(message, dict) or message.get("type") != "auth":
+        return False
+    if set(message) - {"type", "token"}:
+        return False
+    if "token" not in message:
+        return True
+    return await asyncio.to_thread(valid_websocket_token, message["token"])
+
 
 @router.websocket("/ws")
 async def websocket_balls(
@@ -208,14 +196,9 @@ async def websocket_balls(
             await websocket.close(code=1008, reason="Match not found")
             return
 
-        # Authenticate before registering or sending any ball data.
         if not await authenticate_websocket(websocket):
-            await websocket.close(
-                code=1008,
-                reason="Authentication failed",
-            )
+            await websocket.close(code=1008, reason="Authentication failed")
             return
-
 
         hub, queue = manager.register(match_id)
 

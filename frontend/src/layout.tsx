@@ -35,9 +35,7 @@ export function Navbar() {
     return () => window.removeEventListener("keydown", escape);
   }, [open]);
   const links = navItems.map(([path, label]) =>
-    <NavLink key={path} to={path} end={path === "/"} onClick={() => setOpen(false)}>{label}
-      {(path === "/predictions" || path === "/leaderboard") && <span className="nav-soon">Soon</span>}
-    </NavLink>);
+    <NavLink key={path} to={path} end={path === "/"} onClick={() => setOpen(false)}>{label}</NavLink>);
    const accounts = (
   <div className="account-actions">
     {user ? (

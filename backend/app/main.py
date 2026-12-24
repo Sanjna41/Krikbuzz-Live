@@ -9,6 +9,9 @@ from app.database import get_db
 from app.ball_routes import router as ball_router
 from app.realtime import router as realtime_router
 from app.score_routes import router as score_router
+from app.prediction_routes import router as prediction_router
+from app.community_routes import router as community_router
+from app.commentary_routes import router as commentary_router
 from app.simulation import DEMO_ID, set_simulation
 from app.models import Match, User
 
@@ -30,6 +33,9 @@ app = FastAPI(title="Krikbuzz Live", version="0.1.0")
 app.include_router(ball_router)
 app.include_router(realtime_router)
 app.include_router(score_router)
+app.include_router(prediction_router)
+app.include_router(community_router)
+app.include_router(commentary_router)
 
 
 @app.get("/api/health")

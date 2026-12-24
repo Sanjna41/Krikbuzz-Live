@@ -2,6 +2,13 @@ import type { Ball, Match } from "./types";
 
 const apiBase = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
 
+export interface Commentary {
+  seq: number;
+  innings: number;
+  text: string;
+  source: "ai" | "fallback";
+}
+
 async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
   const response = await fetch(`${apiBase}${path}`, { signal });
   if (!response.ok) {
@@ -12,6 +19,9 @@ async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
 }
 
 export const api = {
+  commentary: (id: string, since: number, through: number, signal?: AbortSignal) =>
+    get<{ commentary: Commentary[] }>(
+      `/api/matches/${encodeURIComponent(id)}/commentary?since=${since}&through=${through}`, signal),
   matches: (signal?: AbortSignal) => get<Match[]>("/api/matches", signal),
   score: (id: string, signal?: AbortSignal) =>
     get<{ ball: Ball | null }>(`/api/matches/${encodeURIComponent(id)}/score`, signal),
