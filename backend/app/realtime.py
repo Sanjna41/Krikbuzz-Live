@@ -146,8 +146,9 @@ async def watch_disconnect(websocket: WebSocket):
             return
 
 
+
 async def authenticate_websocket(websocket: WebSocket) -> bool:
-    """Authenticate a WebSocket using its first JSON message."""
+    """Allow public viewing; validate tokens when provided."""
 
     try:
         message = await asyncio.wait_for(
@@ -164,6 +165,9 @@ async def authenticate_websocket(websocket: WebSocket) -> bool:
         return False
 
     token = message.get("token")
+
+    if token is None:
+        return True
 
     if not isinstance(token, str) or not token:
         return False

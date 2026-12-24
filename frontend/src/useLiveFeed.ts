@@ -56,14 +56,6 @@ export function useLiveFeed(id: string, mode: Mode) {
         return;
       }
 
-      if (!token) {
-        setState(s => ({
-          ...s,
-          connection: "DISCONNECTED",
-          error: "Please sign in to watch live matches.",
-        }));
-        return;
-      }
 
       setState(s => ({ ...s, connection: "RECONNECTING" }));
 
