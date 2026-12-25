@@ -17,11 +17,27 @@ async function mockApi(page: Page, matches: Match[] = [match]) {
   await page.route("**/api/matches/demo/score", route => route.fulfill({ json: { ball: first } }));
   await page.route("**/api/matches/demo/history?limit=120", route =>
     route.fulfill({ json: { balls: [first], has_older: false } }));
+  await page.route("**/api/matches/demo/prediction-options", route =>
+    route.fulfill({ json: { buckets: ["0-5", "6-10", "11+"], target: { innings: 1, over: 1 } } }));
+  await page.route("**/api/matches/demo/leaderboard", route => route.fulfill({ json: [] }));
+  await page.route("**/api/matches/demo/chat*", route => route.fulfill({ json: [] }));
+  await page.route("**/api/matches/demo/commentary?*", route => route.fulfill({ json: { commentary: [] } }));
+}
+
+async function mockSocket(page: Page, onConnect?: (ws: WebSocketRoute) => void) {
+  await page.routeWebSocket("**/ws?*", ws => {
+    ws.onMessage(message => {
+      if (typeof message === "string" && JSON.parse(message).type === "auth") {
+        ws.send(JSON.stringify({ type: "ready" }));
+      }
+    });
+    onConnect?.(ws);
+  });
 }
 
 test("home loads real response scores and labels simulated matches", async ({ page }) => {
   await mockApi(page);
-  await page.routeWebSocket("**/ws?*", () => {});
+  await mockSocket(page);
   await page.goto("/");
   await expect(page.getByRole("heading", { name: /EVERY BALL/ })).toBeVisible();
   await expect(page.getByText("SIMULATED DEMO", { exact: true }).first()).toBeVisible();
@@ -36,7 +52,7 @@ test("live events update snapshots, ignore duplicates, and resume after disconne
   await mockApi(page);
   const sockets: WebSocketRoute[] = [];
   const urls: string[] = [];
-  await page.routeWebSocket("**/ws?*", ws => { sockets.push(ws); urls.push(ws.url()); });
+  await mockSocket(page, ws => { sockets.push(ws); urls.push(ws.url()); });
   await page.goto("/matches/demo");
   await expect(page.getByRole("status").filter({ hasText: /^LIVE$/ })).toBeVisible();
   expect(new URL(urls[0]).searchParams.get("since")).toBe("1");
@@ -72,7 +88,7 @@ test("loading, error, retry and empty states", async ({ page }) => {
 test("mobile navigation and match layout stay within viewport", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 375, height: 812 });
   await mockApi(page);
-  await page.routeWebSocket("**/ws?*", () => {});
+  await mockSocket(page);
   await page.goto("/");
   await expect(page.getByText("SIMULATED DEMO", { exact: true }).first()).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
@@ -86,7 +102,7 @@ test("mobile navigation and match layout stay within viewport", async ({ page },
 test("offline status changes and the feed reconnects when online", async ({ page, context }) => {
   await mockApi(page);
   const urls: string[] = [];
-  await page.routeWebSocket("**/ws?*", ws => { urls.push(ws.url()); });
+  await mockSocket(page, ws => { urls.push(ws.url()); });
   await page.goto("/matches/demo");
   await expect(page.getByRole("status").filter({ hasText: /^LIVE$/ })).toBeVisible();
   await context.setOffline(true);
@@ -105,7 +121,7 @@ test("earlier score history loads without losing live deliveries", async ({ page
       ? { balls: [first], has_older: false }
       : { balls: [second], has_older: true } });
   });
-  await page.routeWebSocket("**/ws?*", () => {});
+  await mockSocket(page);
   await page.goto("/matches/demo");
   await expect(page.getByText("1 run", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Load earlier deliveries" }).click();
@@ -116,12 +132,15 @@ test("earlier score history loads without losing live deliveries", async ({ page
 test("mobile menu and coming-soon navigation work", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await mockApi(page);
-  await page.routeWebSocket("**/ws?*", () => {});
+  await mockSocket(page);
   await page.goto("/");
   await page.getByRole("button", { name: "Open menu" }).click();
   await page.getByRole("navigation", { name: "Mobile navigation" })
     .getByRole("link", { name: /Predictions/ }).click();
   await expect(page.getByRole("heading", { name: "Predictions" })).toBeVisible();
-  await expect(page.getByText("Over predictions are coming soon.")).toBeVisible();
+  const panel = page.getByRole("region", { name: "Predict the next over" });
+  await expect(panel.getByRole("heading", { name: "Predict the next over" })).toBeVisible();
+  await expect(panel.getByRole("link", { name: "Sign in to predict" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Leaderboard" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Open menu" })).toBeVisible();
 });

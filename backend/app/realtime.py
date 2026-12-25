@@ -1,4 +1,5 @@
 """Ordered live delivery backed by committed PostgreSQL ball records."""
+import os
 import asyncio
 from dataclasses import dataclass, field
 import logging
@@ -243,12 +244,38 @@ async def authenticate_websocket(websocket: WebSocket) -> bool:
     return await asyncio.to_thread(valid_websocket_token, message["token"])
 
 
+def is_allowed_websocket_origin(origin: str | None) -> bool:
+    if origin is None:
+        return True
+
+    raw_origins = os.getenv(
+        "CORS_ALLOWED_ORIGINS",
+        "http://localhost:5173,http://127.0.0.1:5173",
+    )
+
+    allowed_origins = {
+        item.strip().rstrip("/")
+        for item in raw_origins.split(",")
+        if item.strip()
+    }
+
+    return origin.rstrip("/") in allowed_origins
+
+
 @router.websocket("/ws")
 async def websocket_balls(
     websocket: WebSocket,
     match_id: str = Query(alias="matchId"),
     since: int = Query(default=0, ge=0),
 ):
+    origin = websocket.headers.get("origin")
+
+    if not is_allowed_websocket_origin(origin):
+        await websocket.close(
+            code=1008,
+            reason="Origin not allowed",
+        )
+        return
     protocols = websocket.scope.get("subprotocols", [])
     chat = "krikbuzz.chat.v1" in protocols
     await websocket.accept(subprotocol="krikbuzz.chat.v1" if chat else None)
