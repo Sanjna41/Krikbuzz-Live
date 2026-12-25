@@ -38,7 +38,7 @@ def generate_commentary(ball: Ball) -> str:
         "is_wicket": ball.is_wicket,
     })
     return ai_service.select_wording("Choose the clearest supplied commentary wording for these facts.",
-                                     facts, options)
+                                     facts, options, total_timeout=25)
 
 
 def answer_match(db: Session, match_id: str, question: str) -> str:

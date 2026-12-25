@@ -10,7 +10,8 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Session
 
 from app.ball_models import Ball
-from app.database import SessionLocal, engine
+from app.database import (bound_transaction, engine, create_direct_engine,
+                          verify_lock_owner, verify_same_database, verify_session_locks)
 from app.models import Match
 from app.predictions import on_delivery
 from app.event_outbox_models import enqueue
@@ -96,39 +97,58 @@ def append_delivery(db: Session, match_id: str, delivery: Delivery) -> Ball | No
 
 
 def acquire_worker_lock(connection: Connection) -> bool:
+    bound_transaction(connection)
     acquired = bool(connection.scalar(text("SELECT pg_try_advisory_lock(:key)"), {"key": LOCK_KEY}))
     connection.commit()
     return acquired
 
 
 def release_worker_lock(connection: Connection) -> None:
+    bound_transaction(connection)
     connection.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": LOCK_KEY})
     connection.commit()
 
 
 def run_worker(stop: threading.Event | None = None) -> None:
-    """Run as one dedicated process. A second process exits if the lock is held."""
+    """Run with a direct connection. A second worker exits if the lock is held."""
     stop = stop or threading.Event()
-    with engine.connect() as connection:
-        if not acquire_worker_lock(connection):
-            log.info("Demo worker already running")
-            return
-        try:
-            log.info("Demo worker started")
-            while not stop.is_set():
-                started = time.monotonic()
-                # Use the same database connection that owns the advisory lock.
-                with Session(bind=connection) as db, db.begin():
-                    append_delivery(db, DEMO_ID, random_delivery())
-                stop.wait(max(0, BALL_INTERVAL_SECONDS - (time.monotonic() - started)))
-        except Exception:
-            log.exception("Demo worker stopped after a database or simulation error")
-            connection.invalidate()
-            raise
-        finally:
-            if not connection.invalidated:
-                release_worker_lock(connection)
-            log.info("Demo worker stopped")
+    direct = create_direct_engine()
+    try:
+        verify_same_database(direct, engine)
+        verify_session_locks(direct)
+        with direct.connect() as connection:
+            acquired = False
+            try:
+                acquired = acquire_worker_lock(connection)
+                if not acquired:
+                    log.info("Demo worker already running")
+                    return
+                pid = connection.scalar(text("SELECT pg_backend_pid()"))
+                verify_lock_owner(connection, LOCK_KEY, pid)
+                connection.commit()
+                log.info("Demo worker started")
+                while not stop.is_set():
+                    started = time.monotonic()
+                    with Session(bind=connection) as db, db.begin():
+                        bound_transaction(db)
+                        verify_lock_owner(db, LOCK_KEY, pid)
+                        append_delivery(db, DEMO_ID, random_delivery())
+                    stop.wait(max(0, BALL_INTERVAL_SECONDS - (time.monotonic() - started)))
+            except Exception as exc:
+                # Ownership is uncertain after a connection or commit error.
+                connection.invalidate()
+                log.warning("Demo worker stopped (%s)", type(exc).__name__)
+                raise
+            finally:
+                if acquired and not connection.invalidated:
+                    try:
+                        release_worker_lock(connection)
+                    except Exception:
+                        connection.invalidate()
+                        log.warning("Demo lock release failed; connection invalidated")
+                log.info("Demo worker stopped")
+    finally:
+        direct.dispose()
 
 
 if __name__ == "__main__":

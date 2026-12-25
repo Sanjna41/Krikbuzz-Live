@@ -34,6 +34,7 @@ def store(monkeypatch):
             db.add(Match(id="demo", team_a="A", team_b="B", status="scheduled",
                          is_demo=True, simulation_enabled=True))
         monkeypatch.setattr(simulation, "engine", engine)
+        monkeypatch.setattr(simulation, "create_direct_engine", lambda: engine)
         yield sessions, engine
     finally:
         with root.begin() as conn:

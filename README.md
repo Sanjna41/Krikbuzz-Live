@@ -195,3 +195,67 @@ The match feed reads commentary separately from the existing ball and WebSocket
 APIs. Ask the Match uses stored delivery facts and allows Gemini to select only
 verified wording. Unsupported statistics are reported as unavailable. If
 question classification is unavailable, the endpoint returns a service error.
+
+## Single-service worker hosting
+
+For a host that permits background threads, set `RUN_SIMULATOR_IN_API=true`
+and `RUN_COMMENTARY_IN_API=true` on every API instance sharing the database.
+Both default to false. Start the API normally with Uvicorn. Do not use
+development reload in production.
+
+Set `SIMULATOR_DATABASE_URL` to a **direct PostgreSQL endpoint** for the
+same database and schema as `DATABASE_URL`. Use a session-stable direct
+connection, never a transaction pooler. Known pooler hostnames are rejected,
+but a custom proxy cannot be identified reliably from its hostname. Confirm
+the endpoint with your database provider. The simulator and supervisor use
+dedicated, non-pooled connections for session advisory locks.
+
+For Neon, open **Connect** in the Neon Console, select the same branch,
+database and role as the application, and turn **Connection pooling** off.
+Copy that direct connection string into the secret `SIMULATOR_DATABASE_URL`
+setting. A Neon direct hostname has no `-pooler` suffix. Keep the provider's
+TLS parameters and use the `postgresql+psycopg` SQLAlchemy driver name if
+needed. Never paste the URL into logs, source control or support messages.
+Keep the pooled URL in `DATABASE_URL` if desired.
+
+The workers compare database and schema identity, probe session persistence
+and lock exclusivity on two connections, and check lock ownership inside
+each simulator transaction and supervisor heartbeat. A failed probe prevents
+startup. These checks are diagnostics, not proof that an arbitrary proxy is
+direct. Confirm the endpoint type in the provider console. A misconfigured
+transaction pooler can retain a diagnostic session lock. If cleanup is
+reported uncertain, have the pool operator investigate before restarting.
+See [Neon's connection pooling documentation](https://neon.com/docs/connect/connection-pooling).
+
+The standalone commands `python -m app.simulation` and
+`python -m app.commentary_worker` remain available. The standalone simulator
+also requires the direct URL. Avoid running standalone workers alongside
+embedded workers in normal operation. The simulator lock and per-ball
+commentary locks still protect against conflicting workers.
+
+The elected supervisor starts worker threads after checking the Alembic
+revision. Apply migrations separately before starting the release. It retries
+failed workers and leadership acquisition with backoff. API and WebSocket
+delivery remain independent of Gemini requests. The commentary thread has its
+own small database pool. Budget database connections for the API pool,
+leadership, simulator, commentary, and other instances.
+
+Optional settings include `WORKER_RETRY_SECONDS`,
+`WORKER_SHUTDOWN_SECONDS`, `DB_POOL_SIZE` and `DB_MAX_OVERFLOW`.
+Set secrets in the host's secret manager. Use the same worker flags across
+instances. Monitor worker failures, fallback rates and outbox backlog.
+
+Shutdown signals workers and waits within the configured budget. A synchronous
+worker cannot be interrupted safely from another thread. Commentary requests
+have a 25-second total HTTP deadline and retain their fallback/retry behavior.
+A heartbeat watchdog signals workers if the supervisor stalls. If the
+budget expires, the host may terminate the process. PostgreSQL releases its
+locks when connections close, and committed records are recovered on restart.
+
+Free hosts may suspend the service or terminate processes. Simulation and
+commentary pause during suspension and resume when the service wakes. Frequent
+database polling can consume free compute allowances. Continuous 24-hour
+operation requires an always-on host with sufficient database capacity.
+
+Remaining project work includes G2 and bonus features. They are outside the
+worker-supervisor scope.

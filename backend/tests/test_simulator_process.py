@@ -28,7 +28,8 @@ def test_real_worker_interval_pause_and_restart():
     engine = root.execution_options(schema_translate_map={None: schema})
     sessions = sessionmaker(bind=engine, expire_on_commit=False)
     workers = []
-    env = dict(os.environ, DATABASE_URL=url, PGOPTIONS=f"-csearch_path={schema}")
+    env = dict(os.environ, DATABASE_URL=url, SIMULATOR_DATABASE_URL=url,
+               PGOPTIONS=f"-csearch_path={schema}")
     backend = Path(__file__).resolve().parents[1]
 
     def start():

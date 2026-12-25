@@ -1,4 +1,5 @@
 """Gemini classification. Only validated labels reach application logic."""
+import asyncio
 import json
 import re
 
@@ -8,7 +9,15 @@ from fastapi import HTTPException
 from app.config import get_settings
 
 
-def classify(instruction: str, value: str, field: str, choices: list[str]) -> str:
+async def _bounded_post(url, headers, body, total_timeout):
+    async def request():
+        async with httpx.AsyncClient(timeout=20) as client:
+            return await client.post(url, headers=headers, json=body)
+
+    return await asyncio.wait_for(request(), timeout=total_timeout)
+
+
+def classify(instruction: str, value: str, field: str, choices: list[str], *, total_timeout=None) -> str:
     settings = get_settings()
     key = settings.gemini_api_key
     if not key or not key.get_secret_value():
@@ -25,10 +34,12 @@ def classify(instruction: str, value: str, field: str, choices: list[str]) -> st
         },
     }
     try:
-        response = httpx.post(
-            f"https://generativelanguage.googleapis.com/v1beta/models/{settings.gemini_model}:generateContent",
-            headers={"x-goog-api-key": key.get_secret_value()}, json=body, timeout=20,
-        )
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{settings.gemini_model}:generateContent"
+        headers = {"x-goog-api-key": key.get_secret_value()}
+        if total_timeout is None:
+            response = httpx.post(url, headers=headers, json=body, timeout=20)
+        else:
+            response = asyncio.run(_bounded_post(url, headers, body, total_timeout))
         response.raise_for_status()
         candidate = response.json()["candidates"][0]
         if candidate.get("finishReason") != "STOP":
@@ -38,7 +49,7 @@ def classify(instruction: str, value: str, field: str, choices: list[str]) -> st
         if label not in choices:
             raise ValueError("Unexpected classification")
         return label
-    except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
+    except (httpx.HTTPError, asyncio.TimeoutError, ValueError, KeyError, IndexError, TypeError):
         raise HTTPException(503, "AI service is unavailable") from None
 
 
@@ -59,6 +70,6 @@ def question_topic(question: str) -> str:
     )
 
 
-def select_wording(instruction: str, facts: str, options: list[str]) -> str:
+def select_wording(instruction: str, facts: str, options: list[str], *, total_timeout=None) -> str:
     """Let Gemini choose a formulation without allowing new factual claims."""
-    return classify(instruction, facts, "wording", options)
+    return classify(instruction, facts, "wording", options, total_timeout=total_timeout)
