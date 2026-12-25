@@ -164,6 +164,33 @@ PostgreSQL transaction locks coordinate multiple workers. A provider failure
 stores a factual fallback and schedules another attempt with increasing delay,
 up to five minutes. A successful retry updates the same record.
 
+## Step 9 — Multi-instance realtime
+
+Start Redis with `docker compose up -d redis` and set `REDIS_URL` for
+every API instance to the same Redis service. Keep the URL private and use
+TLS and access controls for remote deployments. Set `REDIS_CHANNEL` if
+separate environments share Redis. Do not expose Redis publicly.
+
+Apply Alembic revision 006 before starting the updated API and simulator.
+Drain older writers during rollout so every new delivery and accepted chat
+message gets an outbox record. Run the API instances and the existing
+simulator as separate processes against the same PostgreSQL database.
+API instances relay committed outbox rows using expiring PostgreSQL leases.
+The simulator only writes PostgreSQL and does not need Redis credentials.
+
+Redis notifications wake local subscribers. The 250 ms PostgreSQL polling
+continues when Redis is unavailable or notifications are lost. Publication
+can repeat after a lease expires; clients receive ordered database records
+with duplicate suppression. Chat-enabled clients opt in to the
+`krikbuzz.chat.v1` subprotocol. Existing ball-only clients are unchanged.
+Chat history without `after_id` retains its latest-50 response. The optional
+`after_id` returns the next 50 messages in ascending ID order.
+
+Monitor outbox backlog, relay errors and Redis availability. Published rows
+are retained for diagnosis and should be pruned under an operational retention
+policy. Never delete unpublished rows. Rollback requires draining updated
+writers before downgrading revision 006.
+
 The match feed reads commentary separately from the existing ball and WebSocket
 APIs. Ask the Match uses stored delivery facts and allows Gemini to select only
 verified wording. Unsupported statistics are reported as unavailable. If

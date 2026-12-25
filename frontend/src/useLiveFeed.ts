@@ -19,10 +19,11 @@ const initial: FeedState = {
   hasOlder: false, olderLoading: false, olderError: null,
 };
 
-export function useLiveFeed(id: string, mode: Mode) {
+export function useLiveFeed(id: string, mode: Mode, chat = false) {
   const { token } = useAuth();
   const [state, setState] = useState<FeedState>(initial);
   const [attempt, setAttempt] = useState(0);
+  const [chatRevision, setChatRevision] = useState(0);
   const loadOlderRef = useRef<() => void>(() => {});
 
   useEffect(() => {
@@ -59,7 +60,7 @@ export function useLiveFeed(id: string, mode: Mode) {
 
       setState(s => ({ ...s, connection: "RECONNECTING" }));
 
-      const ws = new WebSocket(socketUrl(id, last));
+      const ws = new WebSocket(socketUrl(id, last), chat ? ["krikbuzz.chat.v1"] : []);
       socket = ws;
       let ready = false;
 
@@ -77,6 +78,7 @@ export function useLiveFeed(id: string, mode: Mode) {
           if (event.type === "ready") {
             ready = true;
             failures = 0;
+            if (chat) setChatRevision(n => n + 1);
 
             setState(s => ({
               ...s,
@@ -93,6 +95,11 @@ export function useLiveFeed(id: string, mode: Mode) {
 
           if (event.type === "error") {
             ws.close();
+            return;
+          }
+          if (chat && event.type === "chat" && event.match_id === id) {
+            // Reconcile from PostgreSQL rather than advancing a cursor from a notification.
+            setChatRevision(n => n + 1);
             return;
           }
 
@@ -217,7 +224,7 @@ export function useLiveFeed(id: string, mode: Mode) {
         socket.close();
       }
     };
-  }, [id, mode, attempt, token]);
+  }, [id, mode, attempt, token, chat]);
 
-  return { ...state, retry: () => setAttempt(n => n + 1), loadOlder: () => loadOlderRef.current() };
+  return { ...state, chatRevision, retry: () => setAttempt(n => n + 1), loadOlder: () => loadOlderRef.current() };
 }

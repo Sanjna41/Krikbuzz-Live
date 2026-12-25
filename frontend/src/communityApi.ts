@@ -10,7 +10,8 @@ async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
 
 const matchPath = (id: string) => `/api/matches/${encodeURIComponent(id)}`;
 export const communityApi = {
-  chat: (id: string, signal?: AbortSignal) => request<ChatMessage[]>(matchPath(id) + "/chat", { signal }),
+  chat: (id: string, signal?: AbortSignal, afterId?: number) => request<ChatMessage[]>(
+    matchPath(id) + "/chat" + (afterId === undefined ? "" : `?after_id=${afterId}`), { signal }),
   send: (id: string, text: string, token: string) => request<ChatMessage>(matchPath(id) + "/chat", {
     method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
     body: JSON.stringify({ text }),

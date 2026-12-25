@@ -13,6 +13,7 @@ from app.ball_models import Ball
 from app.database import SessionLocal, engine
 from app.models import Match
 from app.predictions import on_delivery
+from app.event_outbox_models import enqueue
 
 log = logging.getLogger(__name__)
 DEMO_ID = "demo"
@@ -90,6 +91,7 @@ def append_delivery(db: Session, match_id: str, delivery: Delivery) -> Ball | No
     db.add(ball)
     db.flush()
     on_delivery(db, ball)
+    enqueue(db, "ball", match_id, seq)
     return ball
 
 

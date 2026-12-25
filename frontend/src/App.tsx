@@ -64,7 +64,7 @@ function useMatches() {
 type MatchData = ReturnType<typeof useMatches>;
 
 function MatchDetail({ match }: { match: Match }) {
-  const feed = useLiveFeed(match.id, "history");
+  const feed = useLiveFeed(match.id, "history", true);
   const ball = feed.balls.at(-1);
   return <>
     <Link className="back-link" to="/live">← Back to live scores</Link>
@@ -77,7 +77,7 @@ function MatchDetail({ match }: { match: Match }) {
             olderLoading={feed.olderLoading} olderError={feed.olderError} loadOlder={feed.loadOlder} />
           <aside className="side-panel">
             <PredictionPanel matchId={match.id} latestSeq={ball?.seq} />
-            <CommunityPanel key={match.id} matchId={match.id} />
+            <CommunityPanel key={match.id} matchId={match.id} chatRevision={feed.chatRevision} />
             <RecentOvers balls={feed.balls} />
             <section className="panel match-info">
               <span className="eyebrow">MATCH DETAILS</span><h2>Match info</h2>

@@ -1,4 +1,7 @@
 
+import asyncio
+from contextlib import asynccontextmanager
+
 from fastapi import Depends, FastAPI, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -7,7 +10,9 @@ from app.dependencies import get_current_user, require_admin
 
 from app.database import get_db
 from app.ball_routes import router as ball_router
-from app.realtime import router as realtime_router
+from app.realtime import manager, router as realtime_router
+from app.realtime_bus import RealtimeBus
+from app.outbox_relay import relay
 from app.score_routes import router as score_router
 from app.prediction_routes import router as prediction_router
 from app.community_routes import router as community_router
@@ -29,7 +34,21 @@ from app.schemas import (
 from app.security import hash_password, verify_password
 from app.auth import create_access_token
 
-app = FastAPI(title="Krikbuzz Live", version="0.1.0")
+@asynccontextmanager
+async def lifespan(app):
+    bus = RealtimeBus(manager.wake)
+    await bus.start()
+    task = asyncio.create_task(relay(bus)) if bus.client is not None else None
+    try:
+        yield
+    finally:
+        if task:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        await bus.stop()
+
+
+app = FastAPI(title="Krikbuzz Live", version="0.1.0", lifespan=lifespan)
 app.include_router(ball_router)
 app.include_router(realtime_router)
 app.include_router(score_router)

@@ -14,6 +14,8 @@ from app.ball_models import Ball
 from app.ball_routes import BallResponse
 from app.database import SessionLocal
 from app.models import Match, User
+from app.community_models import ChatMessage
+from app.community_routes import ChatResponse
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -46,12 +48,28 @@ class BallStore:
                 for ball in db.scalars(stmt)
             ]
 
+    def latest_chat(self, match_id: str) -> int:
+        with SessionLocal() as db:
+            return db.scalar(select(func.coalesce(func.max(ChatMessage.id), 0))
+                             .where(ChatMessage.match_id == match_id))
+
+    def fetch_chat(self, match_id: str, after: int, through: int | None = None) -> list[dict]:
+        stmt = select(ChatMessage).where(ChatMessage.match_id == match_id, ChatMessage.id > after)
+        if through is not None:
+            stmt = stmt.where(ChatMessage.id <= through)
+        with SessionLocal() as db:
+            return [{"type": "chat", "match_id": match_id,
+                     "message": ChatResponse.model_validate(row).model_dump(mode="json")}
+                    for row in db.scalars(stmt.order_by(ChatMessage.id).limit(BATCH_SIZE))]
+
 
 @dataclass
 class Hub:
     match_id: str
     ready: asyncio.Future
     subscribers: set = field(default_factory=set)
+    chat_subscribers: set = field(default_factory=set)
+    wake: asyncio.Event = field(default_factory=asyncio.Event)
     task: asyncio.Task | None = None
 
 
@@ -60,7 +78,12 @@ class LiveManager:
         self.store = store
         self.hubs: dict[str, Hub] = {}
 
-    def register(self, match_id: str):
+    def wake(self, match_id: str | None):
+        for hub in self.hubs.values():
+            if match_id is None or hub.match_id == match_id:
+                hub.wake.set()
+
+    def register(self, match_id: str, chat: bool = False):
         # All registry changes occur on the event loop, without an intervening await.
         hub = self.hubs.get(match_id)
         if hub is None:
@@ -69,10 +92,13 @@ class LiveManager:
             hub.task = asyncio.create_task(self._poll(hub))
         queue = asyncio.Queue(maxsize=QUEUE_SIZE)
         hub.subscribers.add(queue)
+        if chat:
+            hub.chat_subscribers.add(queue)
         return hub, queue
 
     def unregister(self, hub: Hub, queue: asyncio.Queue):
         hub.subscribers.discard(queue)
+        hub.chat_subscribers.discard(queue)
         if not hub.subscribers:
             if self.hubs.get(hub.match_id) is hub:
                 del self.hubs[hub.match_id]
@@ -84,12 +110,14 @@ class LiveManager:
     async def _poll(self, hub: Hub):
         try:
             cursor = await asyncio.to_thread(self.store.latest, hub.match_id)
+            chat_cursor = await asyncio.to_thread(self.store.latest_chat, hub.match_id)
             hub.ready.set_result(None)
         except Exception as exc:
             if not hub.ready.done():
                 hub.ready.set_exception(exc)
             return
         while True:
+            hub.wake.clear()
             try:
                 events = await asyncio.to_thread(self.store.fetch, hub.match_id, cursor)
                 for event in events:
@@ -102,11 +130,27 @@ class LiveManager:
                             queue.put_nowait(None)
                         if not queue.full():
                             queue.put_nowait(event)
-                if len(events) == BATCH_SIZE:
+                more_chat = False
+                if hub.chat_subscribers:
+                    chats = await asyncio.to_thread(self.store.fetch_chat, hub.match_id, chat_cursor)
+                    for event in chats:
+                        chat_cursor = event["message"]["id"]
+                        for queue in hub.chat_subscribers:
+                            if queue.full():
+                                while not queue.empty():
+                                    queue.get_nowait()
+                                queue.put_nowait(None)
+                            if not queue.full():
+                                queue.put_nowait(event)
+                    more_chat = len(chats) == BATCH_SIZE
+                if len(events) == BATCH_SIZE or more_chat:
                     continue
             except Exception:
                 log.exception("Live polling failed for match %s", hub.match_id)
-            await asyncio.sleep(POLL_SECONDS)
+            try:
+                await asyncio.wait_for(hub.wake.wait(), timeout=POLL_SECONDS)
+            except asyncio.TimeoutError:
+                pass
 
 
 manager = LiveManager(BallStore())
@@ -125,13 +169,31 @@ async def send_replay(websocket: WebSocket, match_id: str, last: int, cutoff: in
     return last
 
 
-async def stream(websocket: WebSocket, match_id: str, queue: asyncio.Queue, since: int, cutoff: int):
+async def send_chat_replay(websocket, match_id, last, cutoff):
+    while last < cutoff:
+        events = await asyncio.to_thread(manager.store.fetch_chat, match_id, last, cutoff)
+        if not events:
+            break
+        for event in events:
+            await websocket.send_json(event)
+            last = event["message"]["id"]
+    return last
+
+
+async def stream(websocket: WebSocket, match_id: str, queue: asyncio.Queue, since: int, cutoff: int,
+                 chat_last: int | None = None):
     last = await send_replay(websocket, match_id, since, cutoff)
     while True:
         event = await queue.get()
         if event is None:
             latest = await asyncio.to_thread(manager.store.latest, match_id)
             last = await send_replay(websocket, match_id, last, latest)
+            if chat_last is not None:
+                latest_chat = await asyncio.to_thread(manager.store.latest_chat, match_id)
+                chat_last = await send_chat_replay(websocket, match_id, chat_last, latest_chat)
+        elif event["type"] == "chat":
+            if chat_last is not None and event["message"]["id"] > chat_last:
+                chat_last = await send_chat_replay(websocket, match_id, chat_last, event["message"]["id"])
         elif event["seq"] > last:
             if event["seq"] != last + 1:
                 last = await send_replay(websocket, match_id, last, event["seq"])
@@ -187,7 +249,9 @@ async def websocket_balls(
     match_id: str = Query(alias="matchId"),
     since: int = Query(default=0, ge=0),
 ):
-    await websocket.accept()
+    protocols = websocket.scope.get("subprotocols", [])
+    chat = "krikbuzz.chat.v1" in protocols
+    await websocket.accept(subprotocol="krikbuzz.chat.v1" if chat else None)
     hub = queue = None
     tasks = []
 
@@ -200,10 +264,11 @@ async def websocket_balls(
             await websocket.close(code=1008, reason="Authentication failed")
             return
 
-        hub, queue = manager.register(match_id)
+        hub, queue = manager.register(match_id, chat=chat)
 
         await asyncio.shield(hub.ready)
         cutoff = await asyncio.to_thread(manager.store.latest, match_id)
+        chat_cutoff = await asyncio.to_thread(manager.store.latest_chat, match_id) if chat else None
 
         if since > cutoff:
             await websocket.close(
@@ -215,7 +280,7 @@ async def websocket_balls(
 
         tasks = [
             asyncio.create_task(
-                stream(websocket, match_id, queue, since, cutoff)
+                stream(websocket, match_id, queue, since, cutoff, chat_cutoff)
             ),
             asyncio.create_task(watch_disconnect(websocket)),
         ]

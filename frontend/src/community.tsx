@@ -1,9 +1,9 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { useAuth } from "./AuthContext";
 import { communityApi, type ChatMessage } from "./communityApi";
 
-export function CommunityPanel({ matchId }: { matchId: string }) {
+export function CommunityPanel({ matchId, chatRevision }: { matchId: string; chatRevision: number }) {
   const { token } = useAuth();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [text, setText] = useState("");
@@ -14,24 +14,41 @@ export function CommunityPanel({ matchId }: { matchId: string }) {
   const [sending, setSending] = useState(false);
   const [asking, setAsking] = useState(false);
   const [revision, setRevision] = useState(0);
+  const refreshRef = useRef<() => void>(() => {});
 
   useEffect(() => {
     const controller = new AbortController();
     let pending = false;
+    let again = false;
+    let cursor: number | undefined;
     async function refresh() {
-      if (pending) return;
+      if (pending) { again = true; return; }
       pending = true;
       try {
-        const rows = await communityApi.chat(matchId, controller.signal);
-        if (!controller.signal.aborted) setMessages(rows);
+        do {
+          again = false;
+          const rows = await communityApi.chat(matchId, controller.signal, cursor);
+          if (controller.signal.aborted) return;
+          cursor = rows.at(-1)?.id ?? cursor ?? 0;
+          setMessages(previous => {
+            const merged = new Map(previous.map(row => [row.id, row]));
+            for (const row of rows) merged.set(row.id, row);
+            return [...merged.values()].sort((a, b) => a.id - b.id).slice(-50);
+          });
+          // An incremental page can contain at most 50 messages.
+          if (rows.length === 50 && cursor !== undefined) again = true;
+        } while (again && !controller.signal.aborted);
       } catch {
         // Posting errors are shown separately. Keep the last received messages.
       } finally { pending = false; }
     }
+    refreshRef.current = () => void refresh();
     void refresh();
     const timer = window.setInterval(() => void refresh(), 4000);
-    return () => { controller.abort(); window.clearInterval(timer); };
-  }, [matchId, revision]);
+    return () => { controller.abort(); window.clearInterval(timer); refreshRef.current = () => {}; };
+  }, [matchId]);
+
+  useEffect(() => { refreshRef.current(); }, [chatRevision, revision]);
 
   async function send(event: FormEvent) {
     event.preventDefault();
