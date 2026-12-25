@@ -67,3 +67,46 @@ test("commentary shows empty and retry states without blocking the score", async
   await panel.getByRole("button", { name: "Retry commentary" }).click();
   await expect(panel.getByText("Commentary will appear here when it is available for a delivery.")).toBeVisible();
 });
+
+test("shows the latest available commentary in the current innings when generation lags", async ({ page }) => {
+  await page.clock.install();
+  const latest: Ball = { ...second, seq: 1001, innings: 2 };
+  let rows = [
+    { seq: 450, innings: 1, text: "Previous innings.", source: "ai" },
+    ...Array.from({ length: 7 }, (_, i) => ({
+      seq: 490 + i, innings: 2, text: `Delivery text ${490 + i}`, source: i === 6 ? "fallback" : "ai",
+    })),
+  ];
+  const ranges: number[][] = [];
+  await page.route("**/api/matches", route => route.fulfill({ json: [match] }));
+  await page.route("**/api/matches/demo/history?*", route => route.fulfill({ json: { balls: [latest], has_older: true } }));
+  await page.route("**/api/matches/demo/score", route => route.fulfill({ json: { ball: latest } }));
+  await page.route("**/api/matches/demo/commentary?*", route => {
+    const params = new URL(route.request().url()).searchParams;
+    const since = Number(params.get("since"));
+    const through = Number(params.get("through"));
+    ranges.push([since, through]);
+    const pageRows = rows.filter(row => row.seq > since && row.seq <= through);
+    return route.fulfill({ json: { commentary: [...pageRows, ...pageRows] } });
+  });
+  await page.routeWebSocket("**/ws?*", ws => {
+    ws.onMessage(message => {
+      if (typeof message === "string" && JSON.parse(message).type === "auth") ws.send(JSON.stringify({ type: "ready" }));
+    });
+  });
+  await page.goto("/");
+  const panel = page.getByRole("region", { name: "AI Commentary" });
+  const items = panel.getByRole("listitem");
+  await expect(items).toHaveCount(6);
+  await expect(items.nth(0)).toContainText("Delivery text 491");
+  await expect(items.nth(5)).toContainText("Delivery text 496");
+  await expect(items.nth(0)).toContainText("AI commentary");
+  await expect(items.nth(5)).toContainText("Match commentary (fallback)");
+  await expect(panel.getByText("Previous innings.")).toHaveCount(0);
+  expect(ranges).toEqual([[501, 1001], [1, 501]]);
+  rows = [...rows, { seq: 497, innings: 2, text: "Delivery text 497", source: "ai" }];
+  await page.clock.fastForward(16000);
+  await expect(items).toHaveCount(6);
+  await expect(items.nth(0)).toContainText("Delivery text 492");
+  await expect(items.nth(5)).toContainText("Delivery text 497");
+});

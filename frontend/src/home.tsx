@@ -7,7 +7,7 @@ import {
 import { EmptyState, ErrorState, LoadingState, MatchCard, MatchLabels, TeamBadge } from "./components";
 import { StadiumArt } from "./layout";
 import { useLiveFeed } from "./useLiveFeed";
-import { useCommentary } from "./useCommentary";
+import { useRecentCommentary } from "./useCommentary";
 import type { Ball, Match } from "./types";
 
 export interface MatchData {
@@ -17,12 +17,10 @@ export interface MatchData {
 function CommentaryPanel({ match, balls, loading, error, retry }: {
   match: Match; balls: Ball[]; loading: boolean; error: string | null; retry: () => void;
 }) {
-  const recent = balls.slice(-6);
-  const commentary = useCommentary(match.id, recent[0]?.seq, recent.at(-1)?.seq);
-  const rows = recent.flatMap(ball => {
-    const entry = commentary.entries.get(ball.seq);
-    return entry?.innings === ball.innings ? [{ ball, entry }] : [];
-  });
+  const latest = balls.at(-1);
+  const commentary = useRecentCommentary(match.id, latest?.innings, latest?.seq);
+  const rows = commentary.entries;
+  const ballsBySeq = new Map(balls.map(ball => [ball.seq, ball]));
   return <section className="shell editorial-section" id="ai-commentary" aria-labelledby="ai-commentary-title">
     <div className="section-heading"><div><span className="eyebrow"><Sparkles size={14} /> MATCH INSIGHTS</span>
       <h2 id="ai-commentary-title">AI Commentary</h2><p className="muted">{match.team_a} vs {match.team_b} · Recent deliveries</p></div></div>
@@ -31,9 +29,10 @@ function CommentaryPanel({ match, balls, loading, error, retry }: {
       {(error || commentary.error) && <p role="alert" className="prediction-error">
         {error || commentary.error} {" "}<button className="text-button" onClick={error ? retry : commentary.retry}>Retry commentary</button>
       </p>}
-      {rows.length > 0 && <ol className="delivery-list">{rows.map(({ ball, entry }) =>
-        <li className="delivery-row" key={ball.seq}><div className="delivery-info">
-          <strong>Innings {ball.innings} · Over {ball.over_number}.{ball.ball_number}</strong>
+      {rows.length > 0 && <ol className="delivery-list">{rows.map(entry =>
+        <li className="delivery-row" key={entry.seq}><div className="delivery-info">
+          <strong>Innings {entry.innings} · Delivery {entry.seq}{ballsBySeq.has(entry.seq)
+            ? ` · Over ${ballsBySeq.get(entry.seq)!.over_number}.${ballsBySeq.get(entry.seq)!.ball_number}` : ""}</strong>
           <span>{entry.source === "ai" ? "AI commentary" : "Match commentary (fallback)"} · {entry.text}</span>
         </div></li>)}</ol>}
       {!loading && !commentary.loading && !error && !commentary.error && !rows.length &&
