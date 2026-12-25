@@ -111,7 +111,7 @@ export function BallByBallFeed({ balls, hasOlder, olderLoading, olderError, load
   const inningsList = [...new Set(balls.map(b => b.innings))].reverse();
   const filtered = innings === "all" ? balls : balls.filter(b => b.innings === Number(innings));
   const visible = (showAll ? filtered : filtered.slice(-18)).slice().reverse();
-  const commentary = useCommentary(visible[0]?.match_id, visible.at(-1)?.seq, visible[0]?.seq);
+  const { entries: commentary } = useCommentary(visible[0]?.match_id, visible.at(-1)?.seq, visible[0]?.seq);
   return <section className="panel feed-panel" aria-labelledby="feed-title">
     <div className="panel-heading">
       <div><span className="eyebrow">DELIVERY LOG</span><h2 id="feed-title">Ball-by-ball feed</h2></div>

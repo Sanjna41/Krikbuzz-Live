@@ -7,17 +7,46 @@ import {
 import { EmptyState, ErrorState, LoadingState, MatchCard, MatchLabels, TeamBadge } from "./components";
 import { StadiumArt } from "./layout";
 import { useLiveFeed } from "./useLiveFeed";
-import type { Match } from "./types";
+import { useCommentary } from "./useCommentary";
+import type { Ball, Match } from "./types";
 
 export interface MatchData {
   matches: Match[]; loading: boolean; error: string | null; retry: () => void;
 }
 
-function FeaturedMatch({ match }: { match: Match }) {
+function CommentaryPanel({ match, balls, loading, error, retry }: {
+  match: Match; balls: Ball[]; loading: boolean; error: string | null; retry: () => void;
+}) {
+  const recent = balls.slice(-6);
+  const commentary = useCommentary(match.id, recent[0]?.seq, recent.at(-1)?.seq);
+  const rows = recent.flatMap(ball => {
+    const entry = commentary.entries.get(ball.seq);
+    return entry?.innings === ball.innings ? [{ ball, entry }] : [];
+  });
+  return <section className="shell editorial-section" id="ai-commentary" aria-labelledby="ai-commentary-title">
+    <div className="section-heading"><div><span className="eyebrow"><Sparkles size={14} /> MATCH INSIGHTS</span>
+      <h2 id="ai-commentary-title">AI Commentary</h2><p className="muted">{match.team_a} vs {match.team_b} · Recent deliveries</p></div></div>
+    <div className="panel feed-panel">
+      {(loading || commentary.loading) && <p role="status" className="muted">Loading commentary…</p>}
+      {(error || commentary.error) && <p role="alert" className="prediction-error">
+        {error || commentary.error} {" "}<button className="text-button" onClick={error ? retry : commentary.retry}>Retry commentary</button>
+      </p>}
+      {rows.length > 0 && <ol className="delivery-list">{rows.map(({ ball, entry }) =>
+        <li className="delivery-row" key={ball.seq}><div className="delivery-info">
+          <strong>Innings {ball.innings} · Over {ball.over_number}.{ball.ball_number}</strong>
+          <span>{entry.source === "ai" ? "AI commentary" : "Match commentary (fallback)"} · {entry.text}</span>
+        </div></li>)}</ol>}
+      {!loading && !commentary.loading && !error && !commentary.error && !rows.length &&
+        <p className="muted">Commentary will appear here when it is available for a delivery.</p>}
+    </div>
+  </section>;
+}
+
+function FeaturedMatch({ match, showScore }: { match: Match; showScore: boolean }) {
   const feed = useLiveFeed(match.id, "history");
   const ball = feed.balls.at(-1);
   const recent = feed.balls.slice(-6);
-  return <section className="featured-wrap shell" aria-labelledby="featured-title">
+  return <>{showScore && <section className="featured-wrap shell" aria-labelledby="featured-title">
     <div className="featured-card">
       <div className="featured-main">
         <div className="featured-kicker"><span className="lime-dot" /> FEATURED MATCH</div>
@@ -43,7 +72,9 @@ function FeaturedMatch({ match }: { match: Match }) {
       </div>
       <Link className="button button-primary" to={`/matches/${encodeURIComponent(match.id)}`}>View match <ArrowUpRight size={17} /></Link>
     </div>
-  </section>;
+  </section>}
+    <CommentaryPanel match={match} balls={feed.balls} loading={feed.loading} error={feed.error} retry={feed.retry} />
+  </>;
 }
 
 type Category = "Live" | "Upcoming" | "Completed" | "All";
@@ -87,7 +118,6 @@ export function MatchCentre({ data, mode = "home" }: { data: MatchData; mode?: "
 
 const features = [
   { icon: Activity, title: "Ball-by-Ball Updates", text: "Follow every delivery as it happens.", ready: true },
-  { icon: Sparkles, title: "AI Commentary", text: "Get intelligent match insights.", ready: false },
   { icon: Target, title: "Smart Predictions", text: "Predict over totals and compete with fans.", ready: true },
   { icon: MessageCircle, title: "Live Fan Community", text: "Connect with other cricket fans.", ready: false },
 ];
@@ -101,7 +131,12 @@ function WhySection() {
         <span className="feature-icon"><Icon size={22} strokeWidth={1.8} /></span>
         <h3>{title}</h3><p>{text}</p>
         <span className={ready ? "feature-state available" : "feature-state"}>{ready ? "Available now" : "Coming soon"}</span>
-      </article>)}</div>
+      </article>)}
+      <article className="feature-card"><span className="feature-icon"><Sparkles size={22} strokeWidth={1.8} /></span>
+        <h3>AI Commentary</h3><p>Read stored commentary for recent deliveries.</p>
+        <a className="subtle-link" href="#ai-commentary">View commentary <ArrowRight size={16} /></a>
+      </article>
+      </div>
   </section>;
 }
 
@@ -125,6 +160,7 @@ function HowSection() {
 export function HomePage({ data }: { data: MatchData }) {
   const demo = data.matches.find(m => m.id === "demo" && m.is_demo);
   const featured = data.matches.find(m => m.status.toLowerCase() === "live");
+  const commentaryMatch = featured ?? demo ?? data.matches[0];
   return <>
     <section className="hero-band">
       <div className="hero-art"><StadiumArt /></div>
@@ -140,7 +176,10 @@ export function HomePage({ data }: { data: MatchData }) {
         </div>
       </div>
     </section>
-    {featured && <FeaturedMatch match={featured} />}
+    {commentaryMatch ? <FeaturedMatch key={commentaryMatch.id} match={commentaryMatch} showScore={!!featured} />
+      : <section className="shell editorial-section" id="ai-commentary" aria-labelledby="ai-commentary-title">
+        <h2 id="ai-commentary-title">AI Commentary</h2><p className="muted">{data.loading ? "Waiting for match data…" : "No match commentary available yet."}</p>
+      </section>}
     <MatchCentre data={data} />
     <WhySection /><HowSection />
   </>;
