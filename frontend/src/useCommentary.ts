@@ -2,6 +2,29 @@ import { useRef, useState, useEffect } from "react";
 import { api, type Commentary } from "./api";
 
 const POLL_MS = 15000;
+const REQUEST_TIMEOUT_MS = 6000;
+const MAX_RECENT_PAGES = 2;
+
+// Bound each read independently while retaining cancellation on unmount.
+async function fetchCommentary(id: string, since: number, through: number, signal: AbortSignal) {
+  const request = new AbortController();
+  const cancel = () => request.abort();
+  if (signal.aborted) cancel();
+  else signal.addEventListener("abort", cancel, { once: true });
+  let timedOut = false;
+  const timer = window.setTimeout(() => { timedOut = true; request.abort(); }, REQUEST_TIMEOUT_MS);
+  try {
+    return await api.commentary(id, since, through, request.signal);
+  } catch (err) {
+    if (timedOut) throw new Error("Commentary took too long to load. Please retry.");
+    if (!signal.aborted && err instanceof TypeError)
+      throw new Error("Unable to connect to commentary. Please try again.");
+    throw err;
+  } finally {
+    window.clearTimeout(timer);
+    signal.removeEventListener("abort", cancel);
+  }
+}
 const EMPTY = new Map<number, Commentary>();
 const EMPTY_LIST: Commentary[] = [];
 
@@ -28,7 +51,7 @@ export function useCommentary(id: string | undefined, first: number | undefined,
       try {
         const rows: Commentary[] = [];
         for (let since = startSeq - 1; since < endSeq; since += 500) {
-          const page = await api.commentary(id!, since, Math.min(since + 500, endSeq), controller.signal);
+          const page = await fetchCommentary(id!, since, Math.min(since + 500, endSeq), controller.signal);
           rows.push(...page.commentary);
         }
         if (!controller.signal.aborted) {
@@ -59,7 +82,7 @@ export function useRecentCommentary(id: string | undefined, innings: number | un
   const [attempt, setAttempt] = useState(0);
   const latest = useRef(last);
   latest.current = last;
-  const hasRange = innings !== undefined && last !== undefined && last > 0;
+  const hasRange = !!id && innings !== undefined && last !== undefined && last > 0;
 
   useEffect(() => {
     if (!id || innings === undefined || !hasRange) return;
@@ -74,17 +97,18 @@ export function useRecentCommentary(id: string | undefined, innings: number | un
       pending = true;
       try {
         const found = new Map<number, Commentary>();
-        // Search backwards until six available records are found. Each API range is at most 500.
-        for (let through = end; through > 0 && found.size < 6;) {
+        // Limit work when the current innings has no commentary yet.
+        for (let through = end, pageCount = 0; through > 0 && found.size < 6 && pageCount < MAX_RECENT_PAGES; pageCount++) {
           const since = Math.max(0, through - 500);
-          const page = await api.commentary(id!, since, through, controller.signal);
+          const page = await fetchCommentary(id!, since, through, controller.signal);
           for (const row of page.commentary) {
             if (row.innings === innings && row.seq > since && row.seq <= through) found.set(row.seq, row);
           }
           through = since;
         }
         const entries = [...found.values()].sort((a, b) => a.seq - b.seq).slice(-6);
-        if (!controller.signal.aborted) setState({ id, innings, entries, loading: false, error: null });
+        if (!controller.signal.aborted && (latest.current === undefined || latest.current >= end))
+          setState({ id, innings, entries, loading: false, error: null });
       } catch (err) {
         if (!controller.signal.aborted) setState(previous => ({ ...previous, loading: false,
           error: err instanceof Error ? err.message : "Unable to load commentary." }));

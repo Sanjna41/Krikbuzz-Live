@@ -1,10 +1,17 @@
 const base = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
 export interface ChatMessage { id: number; user_id: number; text: string; created_at: string }
 
+export class CommunityApiError extends Error {
+  constructor(public readonly status: number, message: string) {
+    super(message);
+    this.name = "CommunityApiError";
+  }
+}
+
 async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(base + url, init);
   const body = await response.json().catch(() => null);
-  if (!response.ok) throw new Error(typeof body?.detail === "string" ? body.detail : "Request failed. Please try again.");
+  if (!response.ok) throw new CommunityApiError(response.status, typeof body?.detail === "string" ? body.detail : "Request failed. Please try again.");
   return body as T;
 }
 

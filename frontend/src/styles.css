@@ -443,3 +443,22 @@ dd { font-size: 13px; font-weight: 650; text-align: right; }
     padding: 25px 20px;
   }
 }
+
+
+.chat-intro { margin: 0 0 12px; }
+.chat-window { max-height: 340px; min-height: 110px; overflow-y: auto; overscroll-behavior: contain; border: 1px solid #344258; border-radius: 12px; background: #111b2b; }
+.chat-list { list-style: none; margin: 0; padding: 12px; display: grid; gap: 10px; }
+.chat-item { display: flex; justify-content: flex-start; min-width: 0; }
+.chat-item-own { justify-content: flex-end; }
+.chat-bubble { max-width: 90%; min-width: 0; padding: 9px 12px; border: 1px solid #344258; border-radius: 12px 12px 12px 3px; background: #1b2a40; overflow-wrap: anywhere; }
+.chat-item-own .chat-bubble { background: #243720; border-color: #516c39; border-radius: 12px 12px 3px 12px; }
+.chat-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-size: 12px; }
+.chat-meta strong { color: var(--lime); }
+.chat-meta time { color: var(--muted); }
+.chat-bubble p { margin: 4px 0 0; white-space: pre-wrap; }
+.chat-state { padding: 14px; }
+.chat-composer textarea { width: 100%; min-width: 0; resize: vertical; padding: 10px; color: inherit; background: #152033; border: 1px solid #344258; border-radius: 8px; font: inherit; }
+.chat-composer .button { margin-top: 0; }
+@media (min-width: 600px) {
+  .chat-composer { grid-template-columns: minmax(0, 1fr) auto; align-items: end; }
+}

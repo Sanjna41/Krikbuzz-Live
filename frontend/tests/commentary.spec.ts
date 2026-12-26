@@ -65,7 +65,7 @@ test("commentary shows empty and retry states without blocking the score", async
   await expect(page.getByText("4/0", { exact: true }).first()).toBeVisible();
   response = "empty";
   await panel.getByRole("button", { name: "Retry commentary" }).click();
-  await expect(panel.getByText("Commentary will appear here when it is available for a delivery.")).toBeVisible();
+  await expect(panel.getByText("No recent commentary is available for this innings yet.")).toBeVisible();
 });
 
 test("shows the latest available commentary in the current innings when generation lags", async ({ page }) => {
@@ -109,4 +109,96 @@ test("shows the latest available commentary in the current innings when generati
   await expect(items).toHaveCount(6);
   await expect(items.nth(0)).toContainText("Delivery text 492");
   await expect(items.nth(5)).toContainText("Delivery text 497");
+});
+
+
+test("recent commentary search stops after two pages and excludes older innings", async ({ page }) => {
+  await page.clock.install();
+  const latest: Ball = { ...second, seq: 10755, innings: 96 };
+  const ranges: number[][] = [];
+  await page.route("**/api/matches", route => route.fulfill({ json: [match] }));
+  await page.route("**/api/matches/demo/history?*", route => route.fulfill({ json: { balls: [latest], has_older: true } }));
+  await page.route("**/api/matches/demo/score", route => route.fulfill({ json: { ball: latest } }));
+  await page.route("**/api/matches/demo/commentary?*", route => {
+    const params = new URL(route.request().url()).searchParams;
+    ranges.push([Number(params.get("since")), Number(params.get("through"))]);
+    return route.fulfill({ json: { commentary: [
+      { seq: 10400, innings: 95, text: "Previous innings only.", source: "ai" },
+    ].filter(row => row.seq > Number(params.get("since")) && row.seq <= Number(params.get("through"))) } });
+  });
+  await page.routeWebSocket("**/ws?*", ws => ws.onMessage(message => {
+    if (typeof message === "string" && JSON.parse(message).type === "auth") ws.send(JSON.stringify({ type: "ready" }));
+  }));
+  await page.goto("/");
+  const panel = page.getByRole("region", { name: "AI Commentary" });
+  await expect(panel.getByText("No recent commentary is available for this innings yet.")).toBeVisible();
+  await expect(panel.getByText("Previous innings only.")).toHaveCount(0);
+  expect(ranges).toEqual([[10255, 10755], [9755, 10255]]);
+  await panel.getByRole("button", { name: "Retry commentary" }).click();
+  await expect.poll(() => ranges.length).toBe(4);
+});
+
+test("a timed out commentary request can be retried", async ({ page }) => {
+  await page.clock.install();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let calls = 0;
+  await page.route("**/api/matches", route => route.fulfill({ json: [match] }));
+  await page.route("**/api/matches/demo/history?*", route => route.fulfill({ json: { balls: [first], has_older: false } }));
+  await page.route("**/api/matches/demo/score", route => route.fulfill({ json: { ball: first } }));
+  await page.route("**/api/matches/demo/commentary?*", async route => {
+    if (++calls === 1) {
+      await gate;
+      try { await route.fulfill({ json: { commentary: [] } }); } catch { /* request timed out */ }
+    } else {
+      await route.fulfill({ json: { commentary: [{ seq: 1, innings: 1, text: "Four runs.", source: "ai" }] } });
+    }
+  });
+  await page.routeWebSocket("**/ws?*", ws => ws.onMessage(message => {
+    if (typeof message === "string" && JSON.parse(message).type === "auth") ws.send(JSON.stringify({ type: "ready" }));
+  }));
+  await page.goto("/");
+  const panel = page.getByRole("region", { name: "AI Commentary" });
+  try {
+    await expect.poll(() => calls).toBe(1);
+    await page.clock.fastForward(6500);
+    await expect(panel.getByRole("alert")).toContainText("Commentary took too long");
+    await panel.getByRole("button", { name: "Retry commentary" }).click();
+    await expect(panel.getByText(/Four runs\./)).toBeVisible();
+  } finally { release(); }
+});
+
+
+test("a previous innings response cannot replace newer commentary", async ({ page }) => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let calls = 0;
+  const sockets: WebSocketRoute[] = [];
+  let ready = 0;
+  await page.route("**/api/matches", route => route.fulfill({ json: [match] }));
+  await page.route("**/api/matches/demo/history?*", route => route.fulfill({ json: { balls: [first], has_older: false } }));
+  await page.route("**/api/matches/demo/score", route => route.fulfill({ json: { ball: first } }));
+  await page.route("**/api/matches/demo/commentary?*", async route => {
+    if (++calls === 1) {
+      await gate;
+      try { await route.fulfill({ json: { commentary: [{ seq: 1, innings: 1, text: "Old innings.", source: "ai" }] } }); } catch { /* cancelled */ }
+    } else {
+      await route.fulfill({ json: { commentary: [{ seq: 2, innings: 2, text: "New innings.", source: "ai" }] } });
+    }
+  });
+  await page.routeWebSocket("**/ws?*", ws => {
+    sockets.push(ws);
+    ws.onMessage(message => {
+      if (typeof message === "string" && JSON.parse(message).type === "auth") { ready++; ws.send(JSON.stringify({ type: "ready" })); }
+    });
+  });
+  await page.goto("/");
+  const panel = page.getByRole("region", { name: "AI Commentary" });
+  try {
+    await expect.poll(() => calls).toBe(1);
+    await expect.poll(() => ready).toBeGreaterThanOrEqual(2);
+    for (const socket of sockets) socket.send(JSON.stringify({ type: "ball", ...second, innings: 2 }));
+    await expect(panel.getByText(/New innings/)).toBeVisible();
+  } finally { release(); }
+  await expect(panel.getByText(/Old innings/)).toHaveCount(0);
 });

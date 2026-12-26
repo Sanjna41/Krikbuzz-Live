@@ -36,7 +36,8 @@ function CommentaryPanel({ match, balls, loading, error, retry }: {
           <span>{entry.source === "ai" ? "AI commentary" : "Match commentary (fallback)"} · {entry.text}</span>
         </div></li>)}</ol>}
       {!loading && !commentary.loading && !error && !commentary.error && !rows.length &&
-        <p className="muted">Commentary will appear here when it is available for a delivery.</p>}
+        <p className="muted">No recent commentary is available for this innings yet. {" "}
+          <button className="text-button" onClick={commentary.retry}>Retry commentary</button></p>}
     </div>
   </section>;
 }

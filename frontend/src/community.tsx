@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { useAuth } from "./AuthContext";
-import { communityApi, type ChatMessage } from "./communityApi";
+import { CommunityApiError, communityApi, type ChatMessage } from "./communityApi";
 
 export function CommunityPanel({ matchId, chatRevision }: { matchId: string; chatRevision: number }) {
-  const { token } = useAuth();
+  const { token, user } = useAuth();
+  const sendingRef = useRef(false);
+  const messageList = useRef<HTMLDivElement>(null);
+  const followLatest = useRef(true);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [text, setText] = useState("");
   const [question, setQuestion] = useState("");
@@ -65,15 +68,28 @@ export function CommunityPanel({ matchId, chatRevision }: { matchId: string; cha
 
   useEffect(() => { refreshRef.current(); }, [chatRevision, revision]);
 
+  useEffect(() => {
+    const list = messageList.current;
+    if (list && followLatest.current) list.scrollTop = list.scrollHeight;
+  }, [messages]);
+
   async function send(event: FormEvent) {
     event.preventDefault();
-    if (!token || !text.trim() || sending) return;
+    if (!token || !text.trim() || sendingRef.current) return;
+    sendingRef.current = true;
     setSending(true); setChatError("");
     try {
       await communityApi.send(matchId, text.trim(), token);
-      setText(""); setRevision(n => n + 1);
-    } catch (err) { setChatError(err instanceof Error ? err.message : "Message failed."); }
-    finally { setSending(false); }
+      setText(""); followLatest.current = true; setRevision(n => n + 1);
+    } catch (err) {
+      const messages: Record<number, string> = {
+        422: "Your message did not pass moderation. Please revise it before sending.",
+        429: "You are sending messages too quickly. Please wait a few seconds.",
+        503: "Chat moderation is temporarily unavailable. Please try again later.",
+      };
+      setChatError(err instanceof CommunityApiError ? messages[err.status] || err.message
+        : "Unable to send your message. Please try again.");
+    } finally { sendingRef.current = false; setSending(false); }
   }
   async function ask(event: FormEvent) {
     event.preventDefault();
@@ -84,16 +100,32 @@ export function CommunityPanel({ matchId, chatRevision }: { matchId: string; cha
     finally { setAsking(false); }
   }
   return <div className="prediction-stack">
-    <section className="panel prediction-panel" id="match-chat" aria-labelledby="match-chat-title">
+    <section className="panel prediction-panel chat-panel" id="match-chat" aria-labelledby="match-chat-title">
       <span className="eyebrow">FAN ZONE</span><h2 id="match-chat-title">Match chat</h2>
-      {messages.length ? <ul className="community-messages">{messages.map(m =>
-        <li key={m.id}><strong>Fan {m.user_id}</strong> · {m.text}</li>)}</ul>
-        : chatLoading ? <p className="muted" role="status">Loading chat…</p>
-          : !chatLoadError && <p className="muted">No messages yet.</p>}
-      {chatLoadError && <p className="prediction-error" role="alert">{chatLoadError} {" "}
+      <p className="muted chat-intro">Discuss the match with other fans.</p>
+      <div className="chat-window" ref={messageList} onScroll={event => {
+        const list = event.currentTarget;
+        followLatest.current = list.scrollHeight - list.scrollTop - list.clientHeight < 48;
+      }}>
+        {messages.length ? <ol className="chat-list" aria-label="Conversation">{messages.map(m => {
+          const own = m.user_id === user?.id;
+          const date = new Date(m.created_at);
+          return <li key={m.id} className={"chat-item" + (own ? " chat-item-own" : "")}>
+            <div className="chat-bubble">
+              <div className="chat-meta"><strong>{own ? (user?.name || "You") + " (you)" : "Fan #" + m.user_id}</strong>
+                {!Number.isNaN(date.getTime()) && <time dateTime={m.created_at}>{date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time>}
+              </div>
+              <p>{m.text}</p>
+            </div>
+          </li>;
+        })}</ol> : chatLoading ? <p className="muted chat-state" role="status">Loading chat…</p>
+          : !chatLoadError && <p className="muted chat-state">No messages yet. Start the conversation.</p>}
+      </div>
+      {chatLoadError && <p className="prediction-error" role="alert">{chatLoadError}{" "}
         <button className="text-button" onClick={() => refreshRef.current()}>Retry chat</button></p>}
-      {token ? <form className="community-form" onSubmit={event => void send(event)}>
-        <label>Message<input value={text} maxLength={500} onChange={e => setText(e.target.value)} required /></label>
+      {token ? <form className="community-form chat-composer" onSubmit={event => void send(event)}>
+        <label>Message<textarea value={text} maxLength={500} onChange={e => setText(e.target.value)}
+          placeholder="Write a message…" rows={2} required /></label>
         <button className="button button-primary" disabled={sending || !text.trim()}>{sending ? "Sending…" : "Send"}</button>
       </form> : <Link className="button button-secondary" to="/login">Sign in to chat</Link>}
       {chatError && <p className="prediction-error" role="alert">{chatError}</p>}
