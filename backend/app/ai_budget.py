@@ -28,7 +28,7 @@ def _now(db):
 
 def reserve_request(kind, settings, sessions=SessionLocal):
     """Return a retry time on refusal, or None after committing a reservation."""
-    if kind not in ("commentary", "interactive", "ask"):
+    if kind not in ("commentary", "summary", "interactive", "ask"):
         raise ValueError("Unknown request kind")
     with sessions.begin() as db:
         state = _locked_state(db)
@@ -57,6 +57,11 @@ def reserve_request(kind, settings, sessions=SessionLocal):
             commentary = db.scalar(select(func.count()).select_from(GeminiReservation).where(
                 GeminiReservation.created_at >= day, GeminiReservation.kind == "commentary"))
             if commentary >= settings.gemini_commentary_daily_budget:
+                return tomorrow
+        if kind == "summary":
+            summaries = db.scalar(select(func.count()).select_from(GeminiReservation).where(
+                GeminiReservation.created_at >= day, GeminiReservation.kind == "summary"))
+            if summaries >= settings.gemini_summary_daily_budget:
                 return tomorrow
         recent = db.scalar(select(func.count()).select_from(GeminiReservation)
                            .where(GeminiReservation.created_at > now - timedelta(seconds=60)))

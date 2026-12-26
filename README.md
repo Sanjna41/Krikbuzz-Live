@@ -240,6 +240,11 @@ delivery remain independent of Gemini requests. The commentary thread has its
 own small database pool. Budget database connections for the API pool,
 leadership, simulator, commentary, and other instances.
 
+The standalone innings-summary worker also checks that the database revision
+exactly matches the current Alembic head before it creates its polling engine.
+It exits if the database is behind, ahead, or the revision cannot be read. The
+embedded worker continues to use the supervisor's existing startup gate.
+
 Optional settings include `WORKER_RETRY_SECONDS`,
 `WORKER_SHUTDOWN_SECONDS`, `DB_POOL_SIZE` and `DB_MAX_OVERFLOW`.
 Set secrets in the host's secret manager. Use the same worker flags across
@@ -259,3 +264,89 @@ operation requires an always-on host with sufficient database capacity.
 
 Remaining project work includes G2 and bonus features. They are outside the
 worker-supervisor scope.
+
+
+### AI innings summaries
+
+Completed innings are detected from 120 legal deliveries, ten wickets, a later
+innings, or a confirmed completed/finished match. Pausing or abandoning a match
+does not complete its current innings. Stored deliveries supply all statistics.
+The current ball schema has no player identities or partnerships, so summaries
+use team-level overs, wickets and scoring contributions.
+
+Apply Alembic revision 012 (the current head) before starting the new worker. Enable
+`RUN_INNINGS_SUMMARIES_IN_API=true` for the supervised background thread, or run
+`python -m app.innings_summary_worker` as a separate process from backend.
+Use the same database as the API. The worker uses a separate connection pool
+and per-innings transaction locks. GET requests only read stored results.
+
+`GEMINI_SUMMARY_DAILY_BUDGET` defaults to 5 requests per Pacific day. Requests
+also count against the shared global and per-minute limits, and the protected
+Ask allocation remains in force. Gemini selects three statements from verified
+database-derived candidates. When unavailable, factual fallback highlights are
+saved and AI selection is retried with backoff. Insufficient delivery history
+is labelled explicitly. No provider request is made by a page refresh.
+
+Endpoints: `GET /api/matches/{match_id}/innings-summaries` and
+`GET /api/matches/{match_id}/innings/{innings}/summary`.
+
+An admin-only `POST /api/matches/{match_id}/finalize` action closes a standard
+successful chase only after stored deliveries prove that the first innings
+ended by 120 legal balls or ten wickets, the second innings crossed that
+stored score, and the crossing delivery is the latest persisted delivery. It
+does not accept a score or target from the caller and rejects the continuous
+demo match. The current application has no non-demo ball-ingestion endpoint;
+an authorized match operator must invoke this action after the trusted source
+has committed the terminal delivery history.
+
+Summary workers acquire a 120-second PostgreSQL claim and commit before calling
+Gemini. The final write checks the unexpired claim owner. If a worker crashes,
+another worker can reclaim the innings after expiry. A crash after a provider
+response may cause a second budgeted request; only one summary can be saved.
+
+Revision 010 builds the innings lookup index concurrently. Revision 011 adds a
+transactional per-innings history version that changes on delivery inserts,
+updates and deletes. It baselines existing deliveries and summaries while
+delivery writes are locked, so pre-011 summaries are stale and eligible for
+revalidation. Revision 012 also handles databases where revision 011 was
+already applied before the baseline was added: it advances watermarks for all
+saved summaries and current histories. The API hides an older result until the
+worker saves against the current watermark. Downgrading 012 to 011 deliberately
+keeps the watermarks; downgrading 011 removes the watermark table and summary
+source-version column, so a later upgrade baselines and invalidates summaries
+again. Downgrading revision 008 drops `innings_summaries` and permanently
+deletes saved summary rows; that is not a data-preserving rollback.
+
+Before **any** schema migration, stop all API instances (including embedded
+workers) and all standalone simulator, commentary, and innings-summary worker
+processes. Apply migrations with the direct PostgreSQL endpoint, verify that
+the database is at `alembic heads`, and only then start the new API/workers.
+Do not run old workers against a migrating schema.
+
+Revision 010's index build uses `CREATE INDEX CONCURRENTLY`, outside the
+transaction. If it is interrupted, keep workers stopped and confirm Alembic is
+still at `009_summary_claims`. Inspect the index with:
+
+```sql
+SELECT i.indisvalid, pg_get_indexdef(i.indexrelid)
+FROM pg_index AS i
+JOIN pg_class AS c ON c.oid = i.indexrelid
+JOIN pg_namespace AS n ON n.oid = c.relnamespace
+WHERE n.nspname = current_schema()
+  AND c.relname = 'ix_balls_match_innings_seq';
+```
+
+If no row exists, rerun `python -m alembic upgrade head`. If the index exists
+but `indisvalid` is false, drop it concurrently using its schema-qualified
+name (for the default schema:
+`DROP INDEX CONCURRENTLY IF EXISTS public.ix_balls_match_innings_seq;`) and
+rerun the upgrade. If it is valid, compare the definition with the expected
+`(match_id, innings, seq)` index including `legal_balls, innings_wickets`.
+Only when it exactly matches and Alembic remains at 009, record the completed
+index revision with `python -m alembic stamp 010_summary_scan_index`, then run
+`python -m alembic upgrade head`. Never stamp an absent, invalid, or different
+index as complete.
+
+The summary list returns up to 50 newest completed innings. Use the optional
+`before` innings number and `limit` (1–100) to retrieve older pages. The worker
+scans at most 64 innings keys at a time and advances past failures.

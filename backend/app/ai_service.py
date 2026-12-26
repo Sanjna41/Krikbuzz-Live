@@ -23,7 +23,8 @@ async def _bounded_post(url, headers, body, total_timeout):
     return await asyncio.wait_for(request(), timeout=total_timeout)
 
 
-def classify(instruction: str, value: str, field: str, choices: list[str], *, total_timeout=None, purpose="interactive") -> str:
+def classify(instruction: str, value: str, field: str, choices: list[str], *,
+             total_timeout=None, purpose="interactive", before_request=None) -> str:
     settings = get_settings()
     key = settings.gemini_api_key
     if not key or not key.get_secret_value():
@@ -52,6 +53,10 @@ def classify(instruction: str, value: str, field: str, choices: list[str], *, to
     try:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{settings.gemini_model}:generateContent"
         headers = {"x-goog-api-key": key.get_secret_value()}
+        # Optional caller coordination runs after the budget reservation commits.
+        # If it raises, no provider request is made.
+        if before_request is not None:
+            before_request()
         if total_timeout is None:
             response = httpx.post(url, headers=headers, json=body, timeout=20)
         else:

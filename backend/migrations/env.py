@@ -3,7 +3,7 @@ from sqlalchemy import engine_from_config, pool
 
 from app.config import get_settings
 from app.database import Base
-from app import models, ball_models, prediction_models, community_models, commentary_models, event_outbox_models, ai_budget_models
+from app import models, ball_models, prediction_models, community_models, commentary_models, event_outbox_models, ai_budget_models, innings_summary_models
 
 config = context.config
 config.set_main_option("sqlalchemy.url", get_settings().database_url.replace("%", "%%"))

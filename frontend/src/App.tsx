@@ -14,6 +14,7 @@ import { Footer, InformationPage, Navbar } from "./layout";
 import { LoginPage, SignupPage } from "./auth";
 import { PredictionPage, PredictionPanel } from "./predictions";
 import { CommunityPanel } from "./community";
+import { InningsSummaryPanel } from "./inningsSummary";
 import type { Match } from "./types";
 
 function useMatches() {
@@ -72,6 +73,7 @@ function MatchDetail({ match }: { match: Match }) {
       ? <ErrorState message={feed.error} retry={feed.retry} />
       : <>
         <LiveScoreboard match={match} ball={ball} connection={feed.connection} />
+        <InningsSummaryPanel key={match.id} matchId={match.id} />
         <div className="detail-grid">
           <BallByBallFeed key={match.id} balls={feed.balls} hasOlder={feed.hasOlder}
             olderLoading={feed.olderLoading} olderError={feed.olderError} loadOlder={feed.loadOlder} />

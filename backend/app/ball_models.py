@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Integer, String, UniqueConstraint, func
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -10,6 +10,8 @@ class Ball(Base):
     __tablename__ = "balls"
     __table_args__ = (
         UniqueConstraint("match_id", "seq", name="uq_balls_match_seq"),
+        Index("ix_balls_match_innings_seq", "match_id", "innings", "seq",
+              postgresql_include=["legal_balls", "innings_wickets"]),
         CheckConstraint("seq > 0 AND innings > 0", name="ck_balls_sequence"),
         CheckConstraint("over_number BETWEEN 0 AND 19 AND ball_number BETWEEN 1 AND 6", name="ck_balls_position"),
         CheckConstraint("runs_off_bat >= 0 AND extras >= 0 AND total_runs = runs_off_bat + extras", name="ck_balls_runs"),

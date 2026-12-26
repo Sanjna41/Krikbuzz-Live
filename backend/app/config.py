@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     gemini_commentary_daily_budget: int = Field(default=250, ge=0, le=500)
     gemini_ask_reserved_requests: int = Field(default=100, ge=0, le=500)
     gemini_requests_per_minute: int = Field(default=12, ge=1, le=15)
+    gemini_summary_daily_budget: int = Field(default=5, ge=0, le=20)
     gemini_commentary_every_n_balls: int = Field(default=180, ge=1)
     gemini_backoff_base_seconds: int = Field(default=30, ge=1, le=3600)
     gemini_backoff_max_seconds: int = Field(default=3600, ge=1, le=86400)
@@ -25,6 +26,7 @@ class Settings(BaseSettings):
     simulator_database_url: SecretStr | None = None
     run_simulator_in_api: bool = False
     run_commentary_in_api: bool = False
+    run_innings_summaries_in_api: bool = False
     worker_retry_seconds: float = Field(default=5, ge=0.5, le=60)
     worker_shutdown_seconds: float = Field(default=30, ge=1, le=300)
     db_pool_size: int = Field(default=5, ge=1, le=100)

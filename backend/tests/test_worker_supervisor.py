@@ -269,7 +269,8 @@ def test_lost_leadership_signals_child(monkeypatch):
         worker.stop()
 
 
-@pytest.mark.parametrize("actual", [None, [], ["004_community"]])
+@pytest.mark.parametrize("actual", [None, [], ["004_community"],
+                                    ["013_unexpected_revision"]])
 def test_schema_gate_rejects_missing_or_outdated(monkeypatch, actual):
     class Connection:
         def __enter__(self):
@@ -286,9 +287,27 @@ def test_schema_gate_rejects_missing_or_outdated(monkeypatch, actual):
     monkeypatch.setattr(supervisor, "bound_transaction", lambda conn: None)
     monkeypatch.setattr(supervisor, "engine", SimpleNamespace(connect=Connection))
     monkeypatch.setattr(supervisor, "ScriptDirectory", lambda path: SimpleNamespace(
-        get_heads=lambda: ["006_realtime_outbox"]))
+        get_heads=lambda: ["012_summary_watermark_baseline"]))
     with pytest.raises(RuntimeError):
         supervisor.check_schema()
+
+
+def test_schema_gate_accepts_exact_current_head(monkeypatch):
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def scalars(self, statement):
+            return ["012_summary_watermark_baseline"]
+
+    monkeypatch.setattr(supervisor, "bound_transaction", lambda conn: None)
+    monkeypatch.setattr(supervisor, "engine", SimpleNamespace(connect=Connection))
+    monkeypatch.setattr(supervisor, "ScriptDirectory", lambda path: SimpleNamespace(
+        get_heads=lambda: ["012_summary_watermark_baseline"]))
+    supervisor.check_schema()
 
 
 def test_different_database_is_rejected(monkeypatch):
@@ -505,7 +524,7 @@ def test_two_api_instances_and_standalone_simulator():
         with root.begin() as conn:
             conn.execute(text(f'CREATE TABLE "{schema}".alembic_version (version_num varchar(32) PRIMARY KEY)'))
             conn.execute(text(f'INSERT INTO "{schema}".alembic_version VALUES (:version)'),
-                         {"version": "007_gemini_budget"})
+                         {"version": "012_summary_watermark_baseline"})
         with sessions.begin() as db:
             db.add(Match(id="demo", team_a="A", team_b="B", status="scheduled",
                          is_demo=True, simulation_enabled=True))

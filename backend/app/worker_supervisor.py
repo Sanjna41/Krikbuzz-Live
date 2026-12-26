@@ -8,7 +8,7 @@ import time
 from alembic.script import ScriptDirectory
 from sqlalchemy import text
 
-from app import commentary_worker, simulation
+from app import commentary_worker, innings_summary_worker, simulation
 from app.config import get_settings
 from app.database import (bound_transaction, create_direct_engine, engine,
                           verify_lock_owner, verify_same_database, verify_session_locks)
@@ -39,7 +39,8 @@ class WorkerSupervisor:
         self.thread = None
 
     def start(self):
-        if not (self.settings.run_simulator_in_api or self.settings.run_commentary_in_api):
+        if not (self.settings.run_simulator_in_api or self.settings.run_commentary_in_api
+                or getattr(self.settings, 'run_innings_summaries_in_api', False)):
             return
         if self.thread is not None:
             raise RuntimeError("Supervisor already started")
@@ -110,6 +111,8 @@ class WorkerSupervisor:
             targets["simulator"] = simulation.run_worker
         if self.settings.run_commentary_in_api:
             targets["commentary"] = commentary_worker.run_isolated_worker
+        if getattr(self.settings, "run_innings_summaries_in_api", False):
+            targets["innings-summary"] = innings_summary_worker.run_worker
 
         progress = [time.monotonic()]
 

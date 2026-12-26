@@ -18,7 +18,7 @@ class GeminiBudgetState(Base):
 
 class GeminiReservation(Base):
     __tablename__ = "gemini_reservations"
-    __table_args__ = (CheckConstraint("kind IN ('commentary', 'interactive', 'ask')", name="ck_gemini_reservation_kind"),)
+    __table_args__ = (CheckConstraint("kind IN ('commentary', 'summary', 'interactive', 'ask')", name="ck_gemini_reservation_kind"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     kind: Mapped[str] = mapped_column(String(16), nullable=False)

@@ -18,8 +18,10 @@ from app.score_routes import router as score_router
 from app.prediction_routes import router as prediction_router
 from app.community_routes import router as community_router
 from app.commentary_routes import router as commentary_router
+from app.innings_summary_routes import router as innings_summary_router
 from app.simulation import DEMO_ID, set_simulation
 from app.models import Match, User
+from app.predictions import finalize_match
 
 from app.schemas import (
     MatchResponse,
@@ -86,6 +88,7 @@ app.include_router(score_router)
 app.include_router(prediction_router)
 app.include_router(community_router)
 app.include_router(commentary_router)
+app.include_router(innings_summary_router)
 
 
 @app.get("/api/health")
@@ -197,3 +200,22 @@ def simulate_match(
         "match_id": match_id,
         "action": data.action,
     }
+
+
+@app.post("/api/matches/{match_id}/finalize")
+def finalize_successful_chase(
+    match_id: str,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """Close a standard chase only when persisted deliveries prove the result."""
+    try:
+        finalize_match(db, match_id, "chase")
+        db.commit()
+    except ValueError as exc:
+        db.rollback()
+        if str(exc) == "Match not found":
+            raise HTTPException(status_code=404, detail="Match not found") from None
+        raise HTTPException(status_code=409,
+                            detail="Stored deliveries do not establish a finalizable successful chase") from None
+    return {"match_id": match_id, "status": "completed"}

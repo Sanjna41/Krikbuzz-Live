@@ -462,3 +462,8 @@ dd { font-size: 13px; font-weight: 650; text-align: right; }
 @media (min-width: 600px) {
   .chat-composer { grid-template-columns: minmax(0, 1fr) auto; align-items: end; }
 }
+
+
+.innings-summary { margin: 20px 0; }
+.innings-highlights { display: grid; gap: 10px; padding-left: 24px; margin: 14px 0 0; }
+.innings-highlights li { padding: 8px 10px; border-left: 2px solid var(--lime); background: #172438; border-radius: 4px; overflow-wrap: anywhere; }

@@ -7,6 +7,7 @@ import {
 import { EmptyState, ErrorState, LoadingState, MatchCard, MatchLabels, TeamBadge } from "./components";
 import { StadiumArt } from "./layout";
 import { useLiveFeed } from "./useLiveFeed";
+import { InningsSummaryPanel } from "./inningsSummary";
 import { useRecentCommentary } from "./useCommentary";
 import type { Ball, Match } from "./types";
 
@@ -74,6 +75,7 @@ function FeaturedMatch({ match, showScore }: { match: Match; showScore: boolean 
     </div>
   </section>}
     <CommentaryPanel match={match} balls={feed.balls} loading={feed.loading} error={feed.error} retry={feed.retry} />
+    <div className="shell"><InningsSummaryPanel key={match.id} matchId={match.id} /></div>
   </>;
 }
 

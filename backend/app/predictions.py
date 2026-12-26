@@ -104,7 +104,14 @@ def finalize_match(db: Session, match_id: str, reason: Literal["chase", "abandon
                          .limit(1).execution_options(populate_existing=True))
         first = db.scalar(select(Ball).where(Ball.match_id == match_id, Ball.innings == 1)
                           .order_by(Ball.seq.desc()).limit(1).execution_options(populate_existing=True))
-        if last is None or first is None or last.innings != 2 or last.innings_runs <= first.innings_runs:
+        first_crossing = (db.scalar(select(func.min(Ball.seq)).where(
+            Ball.match_id == match_id, Ball.innings == 2,
+            Ball.innings_runs > first.innings_runs,
+        )) if first is not None else None)
+        first_innings_complete = (first is not None and
+                                  (first.legal_balls >= 120 or first.innings_wickets >= 10))
+        if (last is None or first is None or last.innings != 2 or not first_innings_complete
+                or last.innings_runs <= first.innings_runs or first_crossing != last.seq):
             raise ValueError("Stored deliveries do not establish a successful chase")
         settle_over(db, match_id, last.innings, last.over_number,
                     over_runs(db, match_id, last.innings, last.over_number))
