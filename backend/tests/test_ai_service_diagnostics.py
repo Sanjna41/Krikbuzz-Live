@@ -115,13 +115,14 @@ def test_ask_match_provider_flow(monkeypatch, caplog, failure_at):
     app.include_router(router)
     app.dependency_overrides[get_db] = lambda: FakeSession()
     with caplog.at_level(logging.WARNING, logger="app.ai_service"), TestClient(app) as client:
-        response = client.post("/api/matches/demo/ask", json={"question": "What is the score?"})
+        question = "Summarize the latest innings score for me"
+        response = client.post("/api/matches/demo/ask", json={"question": question})
 
     assert canary not in response.text
     assert canary not in caplog.text
     if failure_at == "topic":
-        assert response.status_code == 503
-        assert response.json() == {"detail": "AI service is unavailable"}
+        assert response.status_code == 200
+        assert response.json() == {"answer": "That statistic is not available from the stored delivery data."}
         assert calls == ["topic"]
     else:
         assert response.status_code == 200

@@ -21,6 +21,8 @@ from app.models import Match
 
 @pytest.fixture
 def intelligence_db():
+    # Register all application models before creating the isolated schema.
+    from app import main  # noqa: F401
     url = os.environ.get("TEST_DATABASE_URL")
     if not url:
         pytest.skip("Set TEST_DATABASE_URL to a disposable PostgreSQL database")
@@ -173,7 +175,7 @@ def test_ask_uses_verified_facts_and_handles_failures(intelligence_db, monkeypat
         with TestClient(app) as client:
             monkeypatch.setattr(ai_service, "question_topic", lambda q: "score")
             monkeypatch.setattr(ai_service, "select_wording", lambda *args, **kwargs: "Invented score 999")
-            response = client.post("/api/matches/test/ask", json={"question": "What is the score?"})
+            response = client.post("/api/matches/test/ask", json={"question": "Summarize the latest innings score for me"})
             assert response.json() == {"answer": "Innings 1 is 8/0 after 0.2 overs."}
             monkeypatch.setattr(ai_service, "question_topic", lambda q: "unsupported")
             response = client.post("/api/matches/test/ask", json={"question": "Who is the top scorer?"})
@@ -185,7 +187,10 @@ def test_ask_uses_verified_facts_and_handles_failures(intelligence_db, monkeypat
                 raise HTTPException(503, "AI service is unavailable")
 
             monkeypatch.setattr(ai_service, "question_topic", unavailable)
-            assert client.post("/api/matches/test/ask", json={"question": "Score?"}).status_code == 503
+            response = client.post("/api/matches/test/ask", json={"question": "Can you tell me the current score?"})
+            assert response.json() == {"answer": "Innings 1 is 8/0 after 0.2 overs."}
+            response = client.post("/api/matches/test/ask", json={"question": "Describe the entire match"})
+            assert response.json() == {"answer": "That statistic is not available from the stored delivery data."}
     finally:
         app.dependency_overrides.pop(get_db, None)
 
@@ -240,5 +245,118 @@ def test_existing_login_and_chat_contracts(intelligence_db, monkeypatch):
             assert client.get("/api/matches/test/chat").json()[0]["text"] == "Great shot!"
             monkeypatch.setattr(ai_service, "moderate", lambda text: False)
             assert client.post("/api/matches/test/chat", json={"text": "Blocked"}, headers=headers).status_code == 422
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+
+def test_ask_local_facts_without_provider(intelligence_db, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import ai_service
+    from app.database import get_db
+    from app.main import app
+
+    with intelligence_db.begin() as db:
+        db.add_all([Match(id="test", team_a="A", team_b="B"),
+                    Match(id="other", team_a="C", team_b="D")])
+        db.flush()
+        seed_ball(db, 1)
+        latest = seed_ball(db, 3)
+        latest.innings_wickets = 2
+        seed_ball(db, 4, "other")
+
+    def unexpected_provider(*args, **kwargs):
+        pytest.fail("A known factual question should not call Gemini")
+
+    monkeypatch.setattr(ai_service, "question_topic", unexpected_provider)
+    monkeypatch.setattr(ai_service, "select_wording", unexpected_provider)
+
+    def override():
+        with intelligence_db() as db:
+            yield db
+
+    app.dependency_overrides[get_db] = override
+    try:
+        with TestClient(app) as client:
+            cases = {
+                "What is the current score?": "Innings 1 is 12/2 after 0.3 overs.",
+                "Can you tell me the current score?": "Innings 1 is 12/2 after 0.3 overs.",
+                "How many wickets have fallen?": "Innings 1 has lost 2 wickets.",
+                "What is the current over?": "Innings 1 is 3 legal deliveries into over 1.",
+                "What is the current run rate?": "The current run rate is 24.00.",
+                "Who is batting currently?": "That statistic is not available from the stored delivery data.",
+                "Which team is batting?": "That statistic is not available from the stored delivery data.",
+            }
+            for question, answer in cases.items():
+                response = client.post("/api/matches/test/ask", json={"question": question})
+                assert response.status_code == 200
+                assert response.json() == {"answer": answer}
+            assert client.post("/api/matches/missing/ask", json={"question": "Score?"}).status_code == 404
+            assert client.post("/api/matches/test/ask", json={"question": " "}).status_code == 422
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+
+
+def test_ask_delivery_edge_cases(intelligence_db, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import ai_service
+    from app.database import get_db
+    from app.main import app
+
+    def unexpected_provider(*args, **kwargs):
+        pytest.fail("A known factual question should not call Gemini")
+
+    monkeypatch.setattr(ai_service, "question_topic", unexpected_provider)
+    monkeypatch.setattr(ai_service, "select_wording", unexpected_provider)
+
+    with intelligence_db.begin() as db:
+        db.add_all([Match(id="edge", team_a="A", team_b="B"),
+                    Match(id="empty", team_a="C", team_b="D")])
+
+    def add_delivery(seq, innings, legal_balls, innings_runs, *, bat=0, extras=0,
+                     extra_type=None, over=0, ball=1):
+        with intelligence_db.begin() as db:
+            db.add(Ball(match_id="edge", seq=seq, innings=innings, over_number=over,
+                        ball_number=ball, runs_off_bat=bat, extras=extras, extra_type=extra_type,
+                        total_runs=bat + extras, is_legal=extra_type not in ("wide", "no_ball"),
+                        is_wicket=False, wicket_type=None, innings_runs=innings_runs,
+                        innings_wickets=0, legal_balls=legal_balls))
+
+    def override():
+        with intelligence_db() as db:
+            yield db
+
+    app.dependency_overrides[get_db] = override
+    try:
+        with TestClient(app) as client:
+            def ask(question, match="edge"):
+                response = client.post(f"/api/matches/{match}/ask", json={"question": question})
+                assert response.status_code == 200
+                return response.json()["answer"]
+
+            assert ask("What is the current score?", "empty") == "No deliveries have been recorded for this match yet."
+            add_delivery(1, 1, 0, 1, extras=1, extra_type="wide")
+            assert ask("What is the current score?") == "Innings 1 is 1/0 after 0.0 overs."
+            assert ask("What is the current over?") == "Innings 1 has completed 0 overs."
+            assert ask("What is the current run rate?") == "Run rate is unavailable until a legal delivery is recorded."
+            assert ask("What happened on the last ball?") == "The last delivery recorded 1 run, including 1 wide."
+
+            add_delivery(2, 1, 0, 6, bat=4, extras=1, extra_type="no_ball")
+            assert ask("What is the current score?") == "Innings 1 is 6/0 after 0.0 overs."
+            assert ask("What is the current run rate?") == "Run rate is unavailable until a legal delivery is recorded."
+            assert ask("What happened on the last ball?") == "The last delivery recorded 5 runs, including 1 no-ball."
+
+            add_delivery(3, 1, 1, 7, bat=1)
+            assert ask("What is the current over?") == "Innings 1 is 1 legal delivery into over 1."
+            assert ask("What is the current run rate?") == "The current run rate is 42.00."
+            for legal in range(2, 7):
+                add_delivery(legal + 2, 1, legal, 7, ball=legal)
+            assert ask("What is the current over?") == "Innings 1 has completed 1 over."
+            assert ask("What is the current score?") == "Innings 1 is 7/0 after 1.0 overs."
+
+            add_delivery(9, 2, 1, 4, bat=4)
+            assert ask("What is the current score?") == "Innings 2 is 4/0 after 0.1 overs."
+            assert ask("What is the current over?") == "Innings 2 is 1 legal delivery into over 1."
+            assert ask("What is the current run rate?") == "The current run rate is 24.00."
     finally:
         app.dependency_overrides.pop(get_db, None)
