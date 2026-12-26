@@ -387,6 +387,8 @@ def test_leadership_retained_until_slow_commentary_stops(disposable, monkeypatch
 
 
 def test_commentary_http_total_timeout_is_reported(monkeypatch):
+    from app import ai_service
+    monkeypatch.setattr(ai_service.ai_budget, "reserve_request", lambda *args: None)
     import asyncio
     from fastapi import HTTPException
     from app import ai_service
@@ -413,6 +415,8 @@ def test_commentary_http_total_timeout_is_reported(monkeypatch):
 
 
 def test_shutdown_during_slow_gemini_request(disposable, monkeypatch):
+    from app import ai_service
+    monkeypatch.setattr(ai_service.ai_budget, "reserve_request", lambda *args: None)
     import asyncio
     from app import ai_service, commentary_worker
     from app.main import app  # Register all model tables.
@@ -501,7 +505,7 @@ def test_two_api_instances_and_standalone_simulator():
         with root.begin() as conn:
             conn.execute(text(f'CREATE TABLE "{schema}".alembic_version (version_num varchar(32) PRIMARY KEY)'))
             conn.execute(text(f'INSERT INTO "{schema}".alembic_version VALUES (:version)'),
-                         {"version": "006_realtime_outbox"})
+                         {"version": "007_gemini_budget"})
         with sessions.begin() as db:
             db.add(Match(id="demo", team_a="A", team_b="B", status="scheduled",
                          is_demo=True, simulation_enabled=True))

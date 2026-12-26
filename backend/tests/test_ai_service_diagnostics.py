@@ -11,6 +11,14 @@ from pydantic import SecretStr
 from app import ai_service
 
 
+@pytest.fixture(autouse=True)
+def provider_budget(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    monkeypatch.setattr(ai_service.ai_budget, "reserve_request", lambda *args: None)
+    monkeypatch.setattr(ai_service.ai_budget, "record_throttle",
+                        lambda *args: datetime.now(timezone.utc) + timedelta(seconds=60))
+
+
 @pytest.mark.parametrize(
     ("case", "category", "detail"),
     [

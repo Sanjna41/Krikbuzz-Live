@@ -6,6 +6,7 @@ import threading
 from sqlalchemy import case, create_engine, or_, select, text
 from sqlalchemy.orm import sessionmaker
 
+from app import ai_budget
 from app.ball_models import Ball
 from app.commentary_models import BallCommentary
 from app.database import SessionLocal, bound_transaction
@@ -15,6 +16,10 @@ from app.match_intelligence import commentary_options, generate_commentary
 log = logging.getLogger(__name__)
 LOCK_NAMESPACE = 18008008
 POLL_SECONDS = 1
+
+
+def should_generate_ai(ball):
+    return (ball.seq - 1) % get_settings().gemini_commentary_every_n_balls == 0
 
 
 def process_ball(sessions, ball_id: int, generate=None) -> bool:
@@ -33,15 +38,25 @@ def process_ball(sessions, ball_id: int, generate=None) -> bool:
         now = datetime.now(timezone.utc)
         if row and (row.source == "ai" or (row.next_attempt_at and row.next_attempt_at > now)):
             return False
-        try:
-            wording = generate(ball)
-            if wording not in commentary_options(ball):
-                raise ValueError("Unverified commentary")
-            source = "ai"
-        except Exception as exc:
-            log.warning("Using commentary fallback for ball %s (%s)", ball_id, type(exc).__name__)
+        retry_at = None
+        sampled = should_generate_ai(ball)
+        if not sampled:
             wording = commentary_options(ball)[0]
             source = "fallback"
+        else:
+            try:
+                wording = generate(ball)
+                if wording not in commentary_options(ball):
+                    raise ValueError("Unverified commentary")
+                source = "ai"
+            except ai_budget.BudgetDeferred as exc:
+                retry_at = exc.retry_at
+                wording = commentary_options(ball)[0]
+                source = "fallback"
+            except Exception as exc:
+                log.warning("Using commentary fallback for ball %s (%s)", ball_id, type(exc).__name__)
+                wording = commentary_options(ball)[0]
+                source = "fallback"
         attempts = row.attempts + 1 if row else 1
         if row is None:
             row = BallCommentary(ball_id=ball_id)
@@ -50,9 +65,10 @@ def process_ball(sessions, ball_id: int, generate=None) -> bool:
         row.source = source
         row.attempts = attempts
         row.updated_at = now
-        row.next_attempt_at = now + timedelta(seconds=min(300, 15 * 2 ** min(attempts - 1, 5)))
-        if source == "ai":
-            row.next_attempt_at = None
+        row.next_attempt_at = None
+        if source == "fallback" and sampled:
+            row.next_attempt_at = max(datetime.now(timezone.utc) + timedelta(
+                seconds=min(300, 15 * 2 ** min(attempts - 1, 5))), retry_at or now)
         return True
 
 

@@ -10,6 +10,8 @@ export function CommunityPanel({ matchId, chatRevision }: { matchId: string; cha
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState("");
   const [chatError, setChatError] = useState("");
+  const [chatLoading, setChatLoading] = useState(true);
+  const [chatLoadError, setChatLoadError] = useState("");
   const [askError, setAskError] = useState("");
   const [sending, setSending] = useState(false);
   const [asking, setAsking] = useState(false);
@@ -17,7 +19,16 @@ export function CommunityPanel({ matchId, chatRevision }: { matchId: string; cha
   const refreshRef = useRef<() => void>(() => {});
 
   useEffect(() => {
+    if (window.location.hash !== "#match-chat") return;
+    const frame = window.requestAnimationFrame(() => document.getElementById("match-chat")?.scrollIntoView());
+    return () => window.cancelAnimationFrame(frame);
+  }, [matchId]);
+
+  useEffect(() => {
     const controller = new AbortController();
+    setChatLoading(true);
+    setChatLoadError("");
+    setMessages([]);
     let pending = false;
     let again = false;
     let cursor: number | undefined;
@@ -29,6 +40,7 @@ export function CommunityPanel({ matchId, chatRevision }: { matchId: string; cha
           again = false;
           const rows = await communityApi.chat(matchId, controller.signal, cursor);
           if (controller.signal.aborted) return;
+          setChatLoadError("");
           cursor = rows.at(-1)?.id ?? cursor ?? 0;
           setMessages(previous => {
             const merged = new Map(previous.map(row => [row.id, row]));
@@ -38,9 +50,12 @@ export function CommunityPanel({ matchId, chatRevision }: { matchId: string; cha
           // An incremental page can contain at most 50 messages.
           if (rows.length === 50 && cursor !== undefined) again = true;
         } while (again && !controller.signal.aborted);
-      } catch {
-        // Posting errors are shown separately. Keep the last received messages.
-      } finally { pending = false; }
+      } catch (err) {
+        if (!controller.signal.aborted) setChatLoadError(err instanceof Error ? err.message : "Unable to load chat.");
+      } finally {
+        pending = false;
+        if (!controller.signal.aborted) setChatLoading(false);
+      }
     }
     refreshRef.current = () => void refresh();
     void refresh();
@@ -69,11 +84,14 @@ export function CommunityPanel({ matchId, chatRevision }: { matchId: string; cha
     finally { setAsking(false); }
   }
   return <div className="prediction-stack">
-    <section className="panel prediction-panel">
-      <span className="eyebrow">FAN ZONE</span><h2>Match chat</h2>
+    <section className="panel prediction-panel" id="match-chat" aria-labelledby="match-chat-title">
+      <span className="eyebrow">FAN ZONE</span><h2 id="match-chat-title">Match chat</h2>
       {messages.length ? <ul className="community-messages">{messages.map(m =>
         <li key={m.id}><strong>Fan {m.user_id}</strong> · {m.text}</li>)}</ul>
-        : <p className="muted">No messages yet.</p>}
+        : chatLoading ? <p className="muted" role="status">Loading chat…</p>
+          : !chatLoadError && <p className="muted">No messages yet.</p>}
+      {chatLoadError && <p className="prediction-error" role="alert">{chatLoadError} {" "}
+        <button className="text-button" onClick={() => refreshRef.current()}>Retry chat</button></p>}
       {token ? <form className="community-form" onSubmit={event => void send(event)}>
         <label>Message<input value={text} maxLength={500} onChange={e => setText(e.target.value)} required /></label>
         <button className="button button-primary" disabled={sending || !text.trim()}>{sending ? "Sending…" : "Send"}</button>

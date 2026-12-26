@@ -172,7 +172,7 @@ def test_ask_uses_verified_facts_and_handles_failures(intelligence_db, monkeypat
     try:
         with TestClient(app) as client:
             monkeypatch.setattr(ai_service, "question_topic", lambda q: "score")
-            monkeypatch.setattr(ai_service, "select_wording", lambda *args: "Invented score 999")
+            monkeypatch.setattr(ai_service, "select_wording", lambda *args, **kwargs: "Invented score 999")
             response = client.post("/api/matches/test/ask", json={"question": "What is the score?"})
             assert response.json() == {"answer": "Innings 1 is 8/0 after 0.2 overs."}
             monkeypatch.setattr(ai_service, "question_topic", lambda q: "unsupported")
@@ -192,6 +192,7 @@ def test_ask_uses_verified_facts_and_handles_failures(intelligence_db, monkeypat
 
 def test_new_deliveries_get_distinct_grounded_commentary(intelligence_db, monkeypatch):
     from app import commentary_worker
+    monkeypatch.setattr(commentary_worker, "should_generate_ai", lambda ball: True)
     with intelligence_db.begin() as db:
         db.add(Match(id="test", team_a="A", team_b="B"))
         db.flush()

@@ -118,10 +118,26 @@ export function MatchCentre({ data, mode = "home" }: { data: MatchData; mode?: "
 const features = [
   { icon: Activity, title: "Ball-by-Ball Updates", text: "Follow every delivery as it happens.", ready: true },
   { icon: Target, title: "Smart Predictions", text: "Predict over totals and compete with fans.", ready: true },
-  { icon: MessageCircle, title: "Live Fan Community", text: "Connect with other cricket fans.", ready: false },
 ];
 
-function WhySection() {
+function CommunityFeature({ matches }: { matches: Match[] }) {
+  const [chosen, setChosen] = useState("");
+  const match = matches.find(m => m.id === chosen) ??
+    matches.find(m => m.status.toLowerCase() === "live") ?? matches[0];
+  return <article className="feature-card">
+    <span className="feature-icon"><MessageCircle size={22} strokeWidth={1.8} /></span>
+    <h3>Live Fan Community</h3><p>Connect with other cricket fans.</p>
+    <span className="feature-state available">Available now</span>
+    {match ? <>
+      <label className="match-selector">Chat match <select value={match.id} onChange={e => setChosen(e.target.value)}>
+        {matches.map(m => <option key={m.id} value={m.id}>{m.team_a} vs {m.team_b}</option>)}
+      </select></label>
+      <Link className="subtle-link" to={`/matches/${encodeURIComponent(match.id)}#match-chat`}>Open match chat <ArrowRight size={16} /></Link>
+    </> : <p>Chat will appear when a match is available.</p>}
+  </article>;
+}
+
+function WhySection({ matches }: { matches: Match[] }) {
   return <section className="shell editorial-section" aria-labelledby="why-title">
     <span className="eyebrow"><Zap size={14} /> THE KRiKBUZZ EXPERIENCE</span>
     <h2 id="why-title">Why Krikbuzz Live</h2>
@@ -135,7 +151,7 @@ function WhySection() {
         <h3>AI Commentary</h3><p>Read stored commentary for recent deliveries.</p>
         <a className="subtle-link" href="#ai-commentary">View commentary <ArrowRight size={16} /></a>
       </article>
-      </div>
+      <CommunityFeature matches={matches} /></div>
   </section>;
 }
 
@@ -180,6 +196,6 @@ export function HomePage({ data }: { data: MatchData }) {
         <h2 id="ai-commentary-title">AI Commentary</h2><p className="muted">{data.loading ? "Waiting for match data…" : "No match commentary available yet."}</p>
       </section>}
     <MatchCentre data={data} />
-    <WhySection /><HowSection />
+    <WhySection matches={data.matches} /><HowSection />
   </>;
 }

@@ -38,7 +38,7 @@ def generate_commentary(ball: Ball) -> str:
         "is_wicket": ball.is_wicket,
     })
     return ai_service.select_wording("Choose the clearest supplied commentary wording for these facts.",
-                                     facts, options, total_timeout=25)
+                                     facts, options, total_timeout=25, purpose="commentary")
 
 
 def answer_match(db: Session, match_id: str, question: str) -> str:
@@ -74,7 +74,8 @@ def answer_match(db: Session, match_id: str, question: str) -> str:
         return "That statistic is not available from the stored delivery data."
     try:
         wording = ai_service.select_wording("Choose the clearest supplied answer. All options are verified facts.",
-                                            json.dumps({"topic": topic, "verified_answers": options}), options)
+                                            json.dumps({"topic": topic, "verified_answers": options}), options,
+                                            purpose="ask")
         return wording if wording in options else options[0]
     except HTTPException:
         # A wording failure cannot change the verified answer.
