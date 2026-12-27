@@ -8,7 +8,10 @@ export function CommunityPanel({ matchId, chatRevision }: { matchId: string; cha
   const sendingRef = useRef(false);
   const messageList = useRef<HTMLDivElement>(null);
   const followLatest = useRef(true);
+  const historyLoaded = useRef(false);
+  const messagesRef = useRef<ChatMessage[]>([]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [hasNewMessages, setHasNewMessages] = useState(false);
   const [text, setText] = useState("");
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState("");
@@ -31,6 +34,10 @@ export function CommunityPanel({ matchId, chatRevision }: { matchId: string; cha
     const controller = new AbortController();
     setChatLoading(true);
     setChatLoadError("");
+    historyLoaded.current = false;
+    messagesRef.current = [];
+    followLatest.current = true;
+    setHasNewMessages(false);
     setMessages([]);
     let pending = false;
     let again = false;
@@ -45,11 +52,16 @@ export function CommunityPanel({ matchId, chatRevision }: { matchId: string; cha
           if (controller.signal.aborted) return;
           setChatLoadError("");
           cursor = rows.at(-1)?.id ?? cursor ?? 0;
-          setMessages(previous => {
-            const merged = new Map(previous.map(row => [row.id, row]));
-            for (const row of rows) merged.set(row.id, row);
-            return [...merged.values()].sort((a, b) => a.id - b.id).slice(-50);
-          });
+          const existing = messagesRef.current;
+          const existingIds = new Set(existing.map(row => row.id));
+          const addedMessages = rows.some(row => !existingIds.has(row.id));
+          const merged = new Map(existing.map(row => [row.id, row]));
+          for (const row of rows) merged.set(row.id, row);
+          const next = [...merged.values()].sort((a, b) => a.id - b.id);
+          messagesRef.current = next;
+          setMessages(next);
+          if (historyLoaded.current && addedMessages && !followLatest.current) setHasNewMessages(true);
+          historyLoaded.current = true;
           // An incremental page can contain at most 50 messages.
           if (rows.length === 50 && cursor !== undefined) again = true;
         } while (again && !controller.signal.aborted);
@@ -80,7 +92,7 @@ export function CommunityPanel({ matchId, chatRevision }: { matchId: string; cha
     setSending(true); setChatError("");
     try {
       await communityApi.send(matchId, text.trim(), token);
-      setText(""); followLatest.current = true; setRevision(n => n + 1);
+      setText(""); setRevision(n => n + 1);
     } catch (err) {
       const messages: Record<number, string> = {
         422: "Your message did not pass moderation. Please revise it before sending.",
@@ -103,11 +115,13 @@ export function CommunityPanel({ matchId, chatRevision }: { matchId: string; cha
     <section className="panel prediction-panel chat-panel" id="match-chat" aria-labelledby="match-chat-title">
       <span className="eyebrow">FAN ZONE</span><h2 id="match-chat-title">Match chat</h2>
       <p className="muted chat-intro">Discuss the match with other fans.</p>
-      <div className="chat-window" ref={messageList} onScroll={event => {
+      <div className="chat-scroll-shell">
+      <div className="chat-window" ref={messageList} role="region" aria-label="Conversation history" tabIndex={0} onScroll={event => {
         const list = event.currentTarget;
         followLatest.current = list.scrollHeight - list.scrollTop - list.clientHeight < 48;
+        if (followLatest.current) setHasNewMessages(false);
       }}>
-        {messages.length ? <ol className="chat-list" aria-label="Conversation">{messages.map(m => {
+        {messages.length ? <ol className="chat-list" aria-label="Conversation" aria-live="polite" aria-relevant="additions">{messages.map(m => {
           const own = m.user_id === user?.id;
           const date = new Date(m.created_at);
           return <li key={m.id} className={"chat-item" + (own ? " chat-item-own" : "")}>
@@ -120,6 +134,12 @@ export function CommunityPanel({ matchId, chatRevision }: { matchId: string; cha
           </li>;
         })}</ol> : chatLoading ? <p className="muted chat-state" role="status">Loading chat…</p>
           : !chatLoadError && <p className="muted chat-state">No messages yet. Start the conversation.</p>}
+      </div>
+      {hasNewMessages && <button type="button" className="chat-new-messages" onClick={() => {
+        followLatest.current = true;
+        setHasNewMessages(false);
+        if (messageList.current) messageList.current.scrollTop = messageList.current.scrollHeight;
+      }}>New messages ↓</button>}
       </div>
       {chatLoadError && <p className="prediction-error" role="alert">{chatLoadError}{" "}
         <button className="text-button" onClick={() => refreshRef.current()}>Retry chat</button></p>}

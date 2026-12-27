@@ -19,6 +19,7 @@ from app.database import bound_transaction
 from app.innings_summary_models import (InningsHistoryVersion, InningsSummary,
                                         InningsSummaryClaim)
 from app.models import Match
+from app.worker_observability import safe_error_category
 
 log = logging.getLogger(__name__)
 CLAIM_SECONDS = 120
@@ -272,16 +273,21 @@ def choose_highlights(stats, candidates, choose=None, *, before_request=None):
     facts = json.dumps({"statistics": stats, "candidates": [
         {"id": i + 1, "text": c["text"]} for i, c in enumerate(candidates)]})
     try:
+        log.info("Innings summary AI generation attempt")
         code = choose("Select the three most meaningful distinct cricket highlights from the supplied "
                       "verified candidates. Return their IDs as an allowed combination.",
                       facts, "selection", codes, total_timeout=25, purpose="summary",
                       **({"before_request": before_request} if before_request else {}))
         indices = combinations_list[codes.index(code)]
         status, retry_at = "ready", None
+        log.info("Innings summary AI generation succeeded")
     except ai_budget.BudgetDeferred as exc:
         indices, status, retry_at = combinations_list[0], "fallback", exc.retry_at
+        log.warning("Innings summary fallback exception=%s category=%s",
+                    type(exc).__name__, safe_error_category(exc))
     except (HTTPException, ValueError) as exc:
-        log.warning("Innings summary AI unavailable (%s)", type(exc).__name__)
+        log.warning("Innings summary fallback exception=%s category=%s",
+                    type(exc).__name__, safe_error_category(exc))
         indices, status, retry_at = combinations_list[0], "fallback", None
     result = [candidates[i] for i in indices]
     result.sort(key=lambda c: (c["over"] is None, c["over"] or 0))
@@ -395,6 +401,9 @@ def _save_summary(sessions, match_id, innings, owner, highlights, status, retry_
         else:
             row.next_attempt_at = None
         db.delete(claim)
+    log.info("Innings summary persistence succeeded status=%s", status)
+    if status == "fallback":
+        log.info("Innings summary retry scheduled")
     return True
 
 

@@ -11,6 +11,7 @@ from sqlalchemy.orm import sessionmaker
 from app.config import get_settings
 from app.innings_summary import scan_innings, process_summary, summary_due
 from app.innings_summary_models import InningsHistoryVersion, InningsSummary
+from app.worker_observability import safe_error_category
 
 log = logging.getLogger(__name__)
 
@@ -57,6 +58,7 @@ class ScanProgress:
 
 def run_batch(sessions, stop=None, cursor=None):
     """Advance past every inspected key, including failures and active claims."""
+    log.info("Innings summary scan started")
     with sessions() as db:
         scanned = list(db.execute(scan_innings(after=cursor, limit=SCAN_SIZE)).mappings())
         keys = [(r["match_id"], r["innings"]) for r in scanned if r["complete"]]
@@ -77,15 +79,22 @@ def run_batch(sessions, stop=None, cursor=None):
                 eligible.append(key)
 
     count = 0
+    failed = 0
     attempted = []
     for key in eligible[:PROCESS_SIZE]:
         if stop and stop.is_set():
             break
         attempted.append(key)
         try:
-            count += int(process_summary(sessions, *key))
+            log.info("Innings summary generation attempt")
+            persisted = process_summary(sessions, *key)
+            count += int(persisted)
+            if not persisted:
+                log.info("Innings summary attempt skipped")
         except Exception as exc:
-            log.warning("Innings summary processing failed (%s)", type(exc).__name__)
+            failed += 1
+            log.warning("Innings summary processing failed exception=%s category=%s",
+                        type(exc).__name__, safe_error_category(exc))
     if len(attempted) == PROCESS_SIZE:
         next_cursor = attempted[-1]
     elif len(scanned) == SCAN_SIZE:
@@ -94,6 +103,8 @@ def run_batch(sessions, stop=None, cursor=None):
         next_cursor = None
     last_seen = next_cursor or ((scanned[-1]["match_id"], scanned[-1]["innings"])
                                 if scanned else cursor)
+    log.info("Innings summary scan completed scanned=%d eligible=%d processed=%d skipped=%d failed=%d",
+             len(scanned), len(eligible), count, len(scanned) - count - failed, failed)
     return count, next_cursor, last_seen
 
 
@@ -104,6 +115,7 @@ def run_worker(stop=None):
                            max_overflow=0, pool_timeout=5,
                            connect_args={"connect_timeout": 5})
     sessions = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    log.info("Innings summary worker ready")
     try:
         progress = ScanProgress()
         while not stop.is_set():
@@ -111,7 +123,8 @@ def run_worker(stop=None):
                 count, next_cursor, last_seen = run_batch(sessions, stop, progress.cursor)
                 progress.advance(next_cursor, last_seen, time.monotonic())
             except Exception as exc:
-                log.warning("Innings summary scan failed (%s)", type(exc).__name__)
+                log.warning("Innings summary scan failed exception=%s category=%s",
+                            type(exc).__name__, safe_error_category(exc))
                 count, next_cursor = 0, None
                 # Retry the same page after a scan failure.
             if not count and next_cursor is None:

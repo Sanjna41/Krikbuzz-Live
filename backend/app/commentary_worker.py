@@ -12,6 +12,7 @@ from app.commentary_models import BallCommentary
 from app.database import SessionLocal, bound_transaction
 from app.config import get_settings
 from app.match_intelligence import commentary_options, generate_commentary
+from app.worker_observability import safe_error_category
 
 log = logging.getLogger(__name__)
 LOCK_NAMESPACE = 18008008
@@ -43,18 +44,24 @@ def process_ball(sessions, ball_id: int, generate=None) -> bool:
         if not sampled:
             wording = commentary_options(ball)[0]
             source = "fallback"
+            log.info("Commentary fallback source=unsampled")
         else:
             try:
+                log.info("Commentary generation attempt")
                 wording = generate(ball)
                 if wording not in commentary_options(ball):
                     raise ValueError("Unverified commentary")
                 source = "ai"
+                log.info("Commentary generation accepted")
             except ai_budget.BudgetDeferred as exc:
                 retry_at = exc.retry_at
                 wording = commentary_options(ball)[0]
                 source = "fallback"
+                log.warning("Commentary fallback exception=%s category=%s",
+                            type(exc).__name__, safe_error_category(exc))
             except Exception as exc:
-                log.warning("Using commentary fallback for ball %s (%s)", ball_id, type(exc).__name__)
+                log.warning("Commentary fallback exception=%s category=%s",
+                            type(exc).__name__, safe_error_category(exc))
                 wording = commentary_options(ball)[0]
                 source = "fallback"
         attempts = row.attempts + 1 if row else 1
@@ -69,10 +76,12 @@ def process_ball(sessions, ball_id: int, generate=None) -> bool:
         if source == "fallback" and sampled:
             row.next_attempt_at = max(datetime.now(timezone.utc) + timedelta(
                 seconds=min(300, 15 * 2 ** min(attempts - 1, 5))), retry_at or now)
-        return True
+    log.info("Commentary persistence succeeded source=%s", source)
+    return True
 
 
 def run_batch(sessions=SessionLocal, stop=None) -> int:
+    log.info("Commentary scan started")
     now = datetime.now(timezone.utc)
     with sessions() as db:
         bound_transaction(db)
@@ -81,14 +90,23 @@ def run_batch(sessions=SessionLocal, stop=None) -> int:
                        (BallCommentary.source == "fallback") & (BallCommentary.next_attempt_at <= now)))
             .order_by(case((BallCommentary.ball_id.is_(None), 0), else_=1), Ball.id).limit(32)))
     count = 0
+    skipped = failed = 0
     for ball_id in ids:
         if stop is not None and stop.is_set():
             break
         try:
-            count += int(process_ball(sessions, ball_id))
+            if process_ball(sessions, ball_id):
+                count += 1
+            else:
+                skipped += 1
         except Exception as exc:
             # A database or unexpected worker error leaves the transaction recoverable.
-            log.warning("Commentary processing failed for ball %s (%s)", ball_id, type(exc).__name__)
+            failed += 1
+            log.warning("Commentary processing failed exception=%s category=%s",
+                        type(exc).__name__, safe_error_category(exc))
+    skipped += len(ids) - count - skipped - failed
+    log.info("Commentary scan completed processed=%d skipped=%d failed=%d",
+             count, skipped, failed)
     return count
 
 
@@ -98,7 +116,8 @@ def run_worker(stop=None, sessions=SessionLocal):
         try:
             count = run_batch(sessions, stop=stop)
         except Exception as exc:
-            log.warning("Commentary scan failed (%s)", type(exc).__name__)
+            log.warning("Commentary scan failed exception=%s category=%s",
+                        type(exc).__name__, safe_error_category(exc))
             count = 0
         if not count:
             stop.wait(POLL_SECONDS)
@@ -112,6 +131,7 @@ def run_isolated_worker(stop):
                                          "keepalives": 1, "keepalives_idle": 5,
                                          "keepalives_interval": 2, "keepalives_count": 2})
     sessions = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    log.info("Commentary worker ready")
     try:
         run_worker(stop, sessions)
     finally:

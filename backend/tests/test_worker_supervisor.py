@@ -39,6 +39,30 @@ def test_disabled_supervisor_does_not_start_threads():
     worker.stop()
 
 
+def test_preflight_logs_stage_and_sanitizes_exception(caplog):
+    caplog.set_level("INFO")
+    secret_detail = "do-not-log-this-diagnostic"
+    with pytest.raises(RuntimeError):
+        supervisor.WorkerSupervisor._preflight(
+            "database_identity_validation",
+            lambda: (_ for _ in ()).throw(RuntimeError(secret_detail)),
+        )
+    assert "stage=database_identity_validation" in caplog.text
+    assert "exception=RuntimeError category=worker_error" in caplog.text
+    assert secret_detail not in caplog.text
+
+
+def test_supervisor_start_is_logged_without_blocking(caplog, monkeypatch):
+    caplog.set_level("INFO")
+    worker = supervisor.WorkerSupervisor(settings(commentary=True))
+    def finish():
+        worker.stop_event.set()
+    monkeypatch.setattr(worker, "_run", finish)
+    worker.start()
+    worker.thread.join(timeout=2)
+    assert "Worker supervisor started" in caplog.text
+
+
 @pytest.mark.parametrize("url", [None, "postgresql+psycopg://host-pooler/db",
                                 "postgresql+psycopg://pgbouncer/db"])
 def test_direct_connection_is_required(monkeypatch, url):
@@ -151,6 +175,73 @@ def test_commentary_batch_stops_between_balls(monkeypatch):
     monkeypatch.setattr(commentary_worker, "bound_transaction", lambda db: None)
     assert commentary_worker.run_batch(Session, stop=stop) == 1
     assert calls == [1]
+
+
+def test_commentary_scan_logs_counts_and_safe_failure(caplog, monkeypatch):
+    caplog.set_level("INFO")
+    from app import commentary_worker
+
+    class Session:
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+        def scalars(self, statement):
+            return [1, 2, 3]
+
+    monkeypatch.setattr(commentary_worker, "bound_transaction", lambda db: None)
+    def process(sessions, ball_id):
+        if ball_id == 1:
+            return True
+        if ball_id == 2:
+            return False
+        raise RuntimeError("private driver detail")
+    monkeypatch.setattr(commentary_worker, "process_ball", process)
+    assert commentary_worker.run_batch(Session) == 1
+    assert "Commentary scan started" in caplog.text
+    assert "processed=1 skipped=1 failed=1" in caplog.text
+    assert "exception=RuntimeError category=worker_error" in caplog.text
+    assert "private driver detail" not in caplog.text
+
+
+def test_commentary_attempt_fallback_and_persistence_logs_are_safe(caplog, monkeypatch):
+    caplog.set_level("INFO")
+    from app import commentary_worker
+    from app.ball_models import Ball
+    from app.match_intelligence import commentary_options
+
+    ball = SimpleNamespace(seq=1, is_wicket=False, runs_off_bat=4, total_runs=4,
+                           extras=0, extra_type=None)
+    class Transaction:
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+        def scalar(self, statement, params):
+            return True
+        def get(self, model, key):
+            return ball if model is Ball else None
+        def add(self, row):
+            pass
+    class Sessions:
+        @staticmethod
+        def begin():
+            return Transaction()
+
+    monkeypatch.setattr(commentary_worker, "bound_transaction", lambda db: None)
+    monkeypatch.setattr(commentary_worker, "get_settings",
+                        lambda: SimpleNamespace(gemini_commentary_every_n_balls=1))
+    assert commentary_worker.process_ball(Sessions, 1,
+                                          lambda delivery: commentary_options(delivery)[0])
+    def provider_failure(delivery):
+        raise RuntimeError("private provider response")
+    assert commentary_worker.process_ball(Sessions, 1, provider_failure)
+    assert "Commentary generation attempt" in caplog.text
+    assert "Commentary generation accepted" in caplog.text
+    assert "Commentary fallback exception=RuntimeError category=worker_error" in caplog.text
+    assert "Commentary persistence succeeded source=ai" in caplog.text
+    assert "Commentary persistence succeeded source=fallback" in caplog.text
+    assert "private provider response" not in caplog.text
 
 
 def test_commentary_uses_a_separate_pool(monkeypatch):

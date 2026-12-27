@@ -12,6 +12,7 @@ from app import commentary_worker, innings_summary_worker, simulation
 from app.config import get_settings
 from app.database import (bound_transaction, create_direct_engine, engine,
                           verify_lock_owner, verify_same_database, verify_session_locks)
+from app.worker_observability import safe_error_category
 
 log = logging.getLogger(__name__)
 # Distinct from the simulator lock and the per-ball commentary lock namespace.
@@ -46,6 +47,19 @@ class WorkerSupervisor:
             raise RuntimeError("Supervisor already started")
         self.thread = threading.Thread(target=self._run, name="worker-supervisor", daemon=True)
         self.thread.start()
+        log.info("Worker supervisor started")
+
+    @staticmethod
+    def _preflight(stage, operation):
+        log.info("Worker preflight started stage=%s", stage)
+        try:
+            result = operation()
+        except Exception as exc:
+            log.warning("Worker preflight failed stage=%s exception=%s category=%s",
+                        stage, type(exc).__name__, safe_error_category(exc))
+            raise
+        log.info("Worker preflight completed stage=%s result=passed", stage)
+        return result
 
     def stop(self):
         self.stop_event.set()
@@ -62,17 +76,35 @@ class WorkerSupervisor:
         while not self.stop_event.is_set():
             direct = None
             try:
-                check_schema()
-                direct = create_direct_engine()
-                verify_same_database(direct, engine)
-                verify_session_locks(direct)
+                self._preflight("migration_revision_validation", check_schema)
+                def create_and_validate_direct_connection():
+                    candidate = create_direct_engine()
+                    try:
+                        with candidate.connect() as probe:
+                            probe.scalar(text("SELECT 1"))
+                    except Exception:
+                        candidate.dispose()
+                        raise
+                    return candidate
+                direct = self._preflight("direct_database_connection_validation",
+                                         create_and_validate_direct_connection)
+                self._preflight("database_identity_validation", lambda: verify_same_database(direct, engine))
+                self._preflight("session_lock_validation", lambda: verify_session_locks(direct))
                 with direct.connect() as conn:
                     acquired = False
                     try:
-                        bound_transaction(conn)
-                        acquired = bool(conn.scalar(text("SELECT pg_try_advisory_lock(:key)"), {"key": LEADER_LOCK}))
-                        pid = conn.scalar(text("SELECT pg_backend_pid()"))
-                        conn.commit()
+                        log.info("Worker preflight started stage=leader_lock_acquisition")
+                        try:
+                            bound_transaction(conn)
+                            acquired = bool(conn.scalar(text("SELECT pg_try_advisory_lock(:key)"), {"key": LEADER_LOCK}))
+                            pid = conn.scalar(text("SELECT pg_backend_pid()"))
+                            conn.commit()
+                        except Exception as exc:
+                            log.warning("Worker preflight failed stage=leader_lock_acquisition exception=%s category=%s",
+                                        type(exc).__name__, safe_error_category(exc))
+                            raise
+                        log.info("Worker preflight completed stage=leader_lock_acquisition result=%s",
+                                 "acquired" if acquired else "not_acquired")
                         if acquired:
                             log.info("Worker supervisor elected")
                             self._lead(conn, pid)
@@ -90,7 +122,8 @@ class WorkerSupervisor:
                                 log.warning("Supervisor lock release failed")
                 delay = self.settings.worker_retry_seconds
             except Exception as exc:
-                log.warning("Worker supervisor unavailable (%s)", type(exc).__name__)
+                log.warning("Worker supervisor unavailable exception=%s category=%s",
+                            type(exc).__name__, safe_error_category(exc))
             finally:
                 if direct is not None:
                     direct.dispose()
@@ -130,9 +163,11 @@ class WorkerSupervisor:
 
         def invoke(name, target):
             try:
+                log.info("Worker started name=%s", name)
                 target(stop)
             except Exception as exc:
-                log.warning("%s worker failed (%s)", name, type(exc).__name__)
+                log.warning("Worker failed name=%s exception=%s category=%s", name,
+                            type(exc).__name__, safe_error_category(exc))
 
         try:
             while not stop.is_set() and not self.stop_event.is_set():
@@ -152,7 +187,7 @@ class WorkerSupervisor:
                         delay = delays.get(name, self.settings.worker_retry_seconds)
                         retry_at[name] = now + delay
                         delays[name] = min(60, delay * 2)
-                        log.warning("%s worker exited; retry scheduled", name)
+                        log.warning("Worker exited name=%s retry_scheduled=true", name)
                     if name not in workers and now >= retry_at.get(name, 0):
                         thread = threading.Thread(target=invoke, args=(name, target),
                                                   name=f"krikbuzz-{name}", daemon=True)

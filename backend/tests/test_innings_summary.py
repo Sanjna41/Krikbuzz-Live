@@ -70,16 +70,21 @@ def test_incomplete_history_and_short_innings_never_invent():
     assert status == "insufficient" and len(result) < 3
 
 
-def test_provider_failure_has_verified_fallback_and_retry():
+def test_provider_failure_has_verified_fallback_and_retry(caplog):
+    caplog.set_level("INFO")
     stats, candidates = verified_facts(deliveries())
     when = datetime.now(timezone.utc) + timedelta(minutes=5)
     def unavailable(*args, **kwargs):
         raise ai_budget.BudgetDeferred(when)
     result, status, retry = choose_highlights(stats, candidates, unavailable)
     assert status == "fallback" and retry == when and len(result) == 3
+    assert "Innings summary AI generation attempt" in caplog.text
+    assert "Innings summary fallback exception=BudgetDeferred category=budget_deferred" in caplog.text
     def failure(*args, **kwargs):
         raise HTTPException(503, "unavailable")
     assert choose_highlights(stats, candidates, failure)[1] == "fallback"
+    assert "category=ai_service" in caplog.text
+    assert "unavailable" not in caplog.text
 
 
 @pytest.fixture

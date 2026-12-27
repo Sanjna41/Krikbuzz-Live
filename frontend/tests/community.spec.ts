@@ -39,6 +39,9 @@ test("fans can open match chat, send and receive messages", async ({ page }) => 
   await chat.getByLabel("Message").fill("Lovely shot!");
   await chat.getByRole("button", { name: "Send" }).click();
   await expect(chat.getByText("Lovely shot!")).toBeVisible();
+  await expect(chat.getByText("Lovely shot!")).toHaveCount(1);
+  sockets.at(-1)!.send(JSON.stringify({ type: "chat", match_id: "demo", source_id: 2 }));
+  await expect(chat.getByText("Lovely shot!")).toHaveCount(1);
 
   messages.push({ id: 3, user_id: 3, text: "What a catch!", created_at: "2026-01-01T00:00:02Z" });
   await expect.poll(() => sockets.at(-1)?.url().includes("matchId=demo")).toBe(true);
@@ -47,7 +50,8 @@ test("fans can open match chat, send and receive messages", async ({ page }) => 
 });
 
 
-async function openChat(page: import("@playwright/test").Page) {
+async function openChat(page: import("@playwright/test").Page,
+                        onSocket?: (socket: WebSocketRoute) => void) {
   await page.route("**/api/matches", route => route.fulfill({ json: [
     { id: "demo", team_a: "Royals", team_b: "Strikers", status: "live", is_demo: true },
   ] }));
@@ -58,9 +62,12 @@ async function openChat(page: import("@playwright/test").Page) {
   await page.route("**/api/auth/login", route => route.fulfill({ json: {
     token: "test-session", user: { id: 1, name: "Fan", email: "fan@example.com", role: "fan" },
   } }));
-  await page.routeWebSocket("**/ws?*", ws => ws.onMessage(message => {
-    if (typeof message === "string" && JSON.parse(message).type === "auth") ws.send(JSON.stringify({ type: "ready" }));
-  }));
+  await page.routeWebSocket("**/ws?*", ws => {
+    onSocket?.(ws);
+    ws.onMessage(message => {
+      if (typeof message === "string" && JSON.parse(message).type === "auth") ws.send(JSON.stringify({ type: "ready" }));
+    });
+  });
   await page.goto("/login");
   await page.getByLabel("Email address").fill("fan@example.com");
   await page.getByLabel("Password").fill("test-password");
@@ -68,6 +75,102 @@ async function openChat(page: import("@playwright/test").Page) {
   await page.getByRole("link", { name: "Open match chat" }).click();
   return page.getByRole("region", { name: "Match chat" });
 }
+
+test("chat initially shows the latest 50 messages in chronological order", async ({ page }) => {
+  const sockets: WebSocketRoute[] = [];
+  const rows = Array.from({ length: 60 }, (_, index) => ({
+    id: index + 1, user_id: 2, text: `Chat message ${index + 1}`,
+    created_at: `2026-01-01T00:${String(index).padStart(2, "0")}:00Z`,
+  }));
+  await page.route("**/api/matches/demo/chat*", route => {
+    const after = new URL(route.request().url()).searchParams.get("after_id");
+    return route.fulfill({ json: after === null ? rows.slice(-50) : rows.filter(row => row.id > Number(after)) });
+  });
+  const chat = await openChat(page, socket => sockets.push(socket));
+  const items = chat.locator(".chat-list li");
+  await expect(items).toHaveCount(50);
+  await expect(items.first()).toContainText("Chat message 11");
+  await expect(items.last()).toContainText("Chat message 60");
+
+  rows.push({ id: 61, user_id: 3, text: "Chat message 61", created_at: "2026-01-01T01:00:00Z" });
+  sockets.at(-1)!.send(JSON.stringify({ type: "chat", match_id: "demo", source_id: 61 }));
+  await expect(items).toHaveCount(51);
+  await expect(items.first()).toContainText("Chat message 11");
+  await expect(items.last()).toContainText("Chat message 61");
+  await expect(chat.getByLabel("Message")).toBeVisible();
+  await expect(chat.getByRole("button", { name: "Send" })).toBeVisible();
+});
+
+test("chat preserves scroll position and offers new messages while reading history", async ({ page }) => {
+  const rows = Array.from({ length: 20 }, (_, index) => ({
+    id: index + 1, user_id: 2, text: `Older chat message ${index + 1}`,
+    created_at: "2026-01-01T00:00:00Z",
+  }));
+  const sockets: WebSocketRoute[] = [];
+  await page.route("**/api/matches/demo/chat*", route => {
+    const after = new URL(route.request().url()).searchParams.get("after_id");
+    return route.fulfill({ json: after === null ? rows : rows.filter(row => row.id > Number(after)) });
+  });
+  const chat = await openChat(page, socket => sockets.push(socket));
+  const scroller = chat.getByRole("region", { name: "Conversation history" });
+  await expect(chat.locator(".chat-list li")).toHaveCount(20);
+  await scroller.evaluate(element => {
+    element.scrollTop = 0;
+    element.dispatchEvent(new Event("scroll", { bubbles: true }));
+  });
+  await page.waitForTimeout(20);
+  const before = await scroller.evaluate(element => element.scrollTop);
+
+  rows.push({ id: 21, user_id: 3, text: "A new delivery update", created_at: "2026-01-01T00:01:00Z" });
+  sockets.at(-1)!.send(JSON.stringify({ type: "chat", match_id: "demo", source_id: 21 }));
+  await expect(chat.getByText("A new delivery update")).toBeVisible();
+  const newMessages = chat.getByRole("button", { name: "New messages" });
+  await expect(newMessages).toBeVisible();
+  await expect.poll(() => scroller.evaluate(element => element.scrollTop)).toBe(before);
+  await expect(chat.locator(".chat-list li")).toHaveCount(21);
+
+  await newMessages.click();
+  await expect(newMessages).toHaveCount(0);
+  await expect.poll(() => scroller.evaluate(element =>
+    element.scrollHeight - element.scrollTop - element.clientHeight)).toBeLessThan(48);
+  await expect(chat.getByLabel("Message")).toBeVisible();
+});
+
+test("mobile chat keeps the composer accessible beside a touch-scrollable history", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const rows = Array.from({ length: 18 }, (_, index) => ({
+    id: index + 1, user_id: 2, text: `Mobile chat message ${index + 1}`,
+    created_at: "2026-01-01T00:00:00Z",
+  }));
+  await page.route("**/api/matches/demo/chat*", route => route.fulfill({ json: rows }));
+  const chat = await openChat(page);
+  const scroller = chat.getByRole("region", { name: "Conversation history" });
+  await expect(chat.locator(".chat-list li")).toHaveCount(18);
+  const scrollStyles = await scroller.evaluate(element => ({
+    overflowY: getComputedStyle(element).overflowY,
+    touchAction: getComputedStyle(element).touchAction,
+    height: element.getBoundingClientRect().height,
+  }));
+  expect(scrollStyles.overflowY).toBe("auto");
+  expect(scrollStyles.touchAction).toBe("pan-y");
+  expect(scrollStyles.height).toBeLessThanOrEqual(280);
+  await expect(chat.getByLabel("Message")).toBeVisible();
+  await expect(chat.getByRole("button", { name: "Send" })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test("chat shows empty and retryable history error states", async ({ page }) => {
+  let fail = true;
+  await page.route("**/api/matches/demo/chat*", route => {
+    if (fail) return route.fulfill({ status: 503, json: { detail: "Unavailable" } });
+    return route.fulfill({ json: [] });
+  });
+  const chat = await openChat(page);
+  await expect(chat.getByRole("alert")).toContainText("Unavailable");
+  fail = false;
+  await chat.getByRole("button", { name: "Retry chat" }).click();
+  await expect(chat.getByText("No messages yet. Start the conversation.")).toBeVisible();
+});
 
 test("chat restores history on reload with sender labels and timestamps", async ({ page }) => {
   const rows = [
