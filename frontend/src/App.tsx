@@ -15,6 +15,7 @@ import { LoginPage, SignupPage } from "./auth";
 import { PredictionPage, PredictionPanel } from "./predictions";
 import { CommunityPanel } from "./community";
 import { InningsSummaryPanel } from "./inningsSummary";
+import { SportScoreMatchHub, SportScoreMatchPage } from "./sportScoreViews";
 import type { Match } from "./types";
 
 function useMatches() {
@@ -102,6 +103,12 @@ function MatchPage({ data }: { data: MatchData }) {
   return <MatchDetail key={match.id} match={match} />;
 }
 
+function ProviderMatchRoute() {
+  const { slug } = useParams();
+  return slug ? <SportScoreMatchPage slug={slug} />
+    : <div className="shell detail-page"><EmptyState title="Match unavailable">A provider match slug is required.</EmptyState></div>;
+}
+
 export function App() {
   const data = useMatches();
   return <>
@@ -112,9 +119,10 @@ export function App() {
         <Route path="/" element={<HomePage data={data} />} />
         <Route path="/login" element={<LoginPage />} />
         <Route path="/signup" element={<SignupPage />} />
-        <Route path="/live" element={<><div className="shell page-intro"><span className="eyebrow">CRICKET CENTRE</span><h1>Live Matches</h1><p>Follow the latest match updates.</p></div><MatchCentre data={data} mode="live" /></>} />
+        <Route path="/live" element={<><div className="shell page-intro"><span className="eyebrow">CRICKET CENTRE</span><h1>Live Matches</h1><p>Follow provider live scores and the separate Krikbuzz demo feed.</p></div><SportScoreMatchHub /><MatchCentre data={data} mode="demo" /></>} />
         <Route path="/matches" element={<><div className="shell page-intro"><span className="eyebrow">CRICKET CENTRE</span><h1>All Matches</h1></div><MatchCentre data={data} mode="all" /></>} />
         <Route path="/matches/:id" element={<div className="shell detail-page"><MatchPage data={data} /></div>} />
+        <Route path="/cricket/:slug" element={<ProviderMatchRoute />} />
         <Route path="/predictions" element={<PredictionPage matches={data.matches} />} />
         <Route path="/leaderboard" element={<PredictionPage matches={data.matches} leaderboardOnly />} />
         {["about", "contact", "privacy", "terms"].map(page =>

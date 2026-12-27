@@ -1,6 +1,6 @@
 ﻿# Krikbuzz Live Architecture
 
-This document describes the checked-in implementation. The app's current source seeds a synthetic demo match and does not include a real-world cricket provider or imported fixture workflow.
+This document describes the checked-in implementation. It keeps the synthetic demo match separate from SportScore's read-only live/fixture/detail data, which is proxied through FastAPI and is not written into the demo database.
 
 ## System architecture
 
@@ -16,8 +16,9 @@ flowchart LR
         Relay[Outbox relay]
         Redis[(Optional Redis Pub/Sub)]
         Gemini[Google Gemini API]
+        SportScore[SportScore public cricket API]
 
-        Browser -->|HTTP: auth, scores, predictions, chat, AI| API
+        Browser -->|HTTP: auth, scores, predictions, chat, AI, cricket proxy| API
         Browser -->|ordered replay + live events| WS
         API -->|SQLAlchemy transactions| PG
         WS -->|replay and poll committed records| PG
@@ -25,6 +26,7 @@ flowchart LR
         CW -->|stored commentary and budgets| PG
         SW -->|summary claims, summaries and budgets| PG
         API -->|Ask and moderation requests| Gemini
+        API -->|cached read-only live, fixtures and match detail| SportScore
         CW -->|constrained commentary wording| Gemini
         SW -->|verified candidate selection| Gemini
         PG -->|leased outbox rows| Relay
@@ -42,7 +44,8 @@ PostgreSQL is the durable source for matches, deliveries, predictions, chat and 
 | React 19, TypeScript, React Router | Browser UI, navigation, state and API/WebSocket clients. |
 | Vite, Tailwind CSS, Lucide | Development/build server, styling and icons. Vercel SPA rewrite is configured in frontend/vercel.json. |
 | Playwright | Browser tests; existing tests stub service traffic and do not establish deployment health. |
-| FastAPI, Pydantic | HTTP/WebSocket routing, request validation and response schemas. |
+| FastAPI, Pydantic | HTTP/WebSocket routing, request validation, response schemas and the read-only SportScore proxy. |
+| HTTPX | Bounded-timeout server-to-server requests to SportScore and Gemini. |
 | SQLAlchemy 2, psycopg, Alembic | Database access, transaction logic and versioned PostgreSQL schema migrations. |
 | PostgreSQL | Persistent match, user, ball, prediction, chat, outbox, budget, commentary and summary state; constraints coordinate key invariants. |
 | Redis (optional) | Pub/Sub wake hints to reduce cross-instance delivery latency. PostgreSQL polling is the fallback. No Redis multi-instance deployment is asserted here. |
@@ -54,9 +57,12 @@ SQLAlchemy models live in backend/app/*_models.py and backend/app/models.py; sch
 
 | Entity | Important fields and relationships |
 | --- | --- |
-| matches (Match) | String primary key, team_a, team_b, status, is_demo, simulation_enabled, created_at. No scheduled date, venue, provider ID or external-score fields. Migration 001_matches seeds demo as Demo Royals vs Demo Strikers; 002_ball_storage enables its simulator flag. |
+| matches (Match) | String primary key, team_a, team_b, status, is_demo, simulation_enabled, created_at. SportScore matches are not persisted as Match rows and the model has no scheduled date, venue, provider ID or external-score fields. Migration 001_matches seeds demo as Demo Royals vs Demo Strikers; 002_ball_storage enables its simulator flag. |
 | users (User) | Integer ID, name, unique indexed email, password hash, role constrained to fan or admin, created_at. Signup creates fans. |
-| balls (Ball) | Match FK, per-match positive seq, innings/over/ball position, batter runs, extras/type, total runs, legal/wicket flags and type, innings run/wicket/legal-ball snapshots, timestamp. Unique (match_id, seq), range/check constraints and match/innings/sequence index preserve core data shape. |
+| balls (Ball) | Match FK, per-match positive seq, innings/over/ball position, batter runs, extras/type, total runs, legal/wicket flags and type, innings run/wicket/legal-ball snapshots, timestamp, nullable striker/non-striker/bowler/dismissed-player IDs, batter-faced and bowler-credited-wicket flags. Unique (match_id, seq), range/check constraints and match/innings/sequence index preserve core data shape. Player attribution is nullable to preserve unknown legacy facts. |
+| teams (Team) | Stable string ID, unique team name and fictional marker. The migration seeds fictional demo teams only when the demo match exists. |
+| players (Player) | Stable string ID, team FK, name, fictional marker, unique team/name and composite team/player identity. Demo players are explicitly labelled fictional. |
+| match_players (MatchPlayer) | Stable string ID, match/team/player FKs, team side, optional batting/bowling order. Unique player-per-match and order constraints; player rows must belong to the referenced team. |
 | predictions (Prediction) | Match and user FKs, innings, over, bucket, status, points, actual bucket and time. Unique (match_id,user_id,innings,over_number); checks constrain bucket/status/points. |
 | over_results (OverResult) | Match FK, innings, over, runs and creation time; unique match/innings/over. Used to score predictions. |
 | chat_messages (ChatMessage) | Match and user FKs, text up to 500 chars and timestamp. Indexed by match/user/time. |
@@ -68,7 +74,7 @@ SQLAlchemy models live in backend/app/*_models.py and backend/app/models.py; sch
 | innings_summary_claims (InningsSummaryClaim) | Composite match/innings key, owner and expiry for recoverable work claims. |
 | innings_history_versions (InningsHistoryVersion) | Composite match/innings key and monotonic version updated transactionally when ball history changes. Summary readers compare this watermark with saved source_version. |
 
-Migrations build the schema progressively: match/user and ball storage, predictions, community, commentary, realtime outbox, Gemini budgets, summaries, summary claims, a summary scan index and history watermarks/baselines. The latest migration in the checked-in source is 012_summary_watermark_baseline, following 011_innings_history_watermark and 010_summary_scan_index. The applied revision of a deployed database is not verified here. Downgrading the summary table migration deletes saved summaries.
+Migrations build the schema progressively: match/user and ball storage, predictions, community, commentary, realtime outbox, Gemini budgets, summaries, summary claims, a summary scan index, history watermarks/baselines and player attribution. The latest migration in the checked-in source is 013_player_statistics, following 012_summary_watermark_baseline, 011_innings_history_watermark and 010_summary_scan_index. The applied revision of a deployed database is not verified here. Downgrading the summary table migration deletes saved summaries.
 
 ## Core workflows
 
@@ -81,6 +87,10 @@ POST /api/auth/signup validates an account, hashes its password with Argon2 via 
 The demo match is the only simulated match. backend/app/simulation.py creates synthetic deliveries while simulation_enabled is true, at roughly two-second intervals. A delivery transaction serializes match updates, computes legal-ball position and innings totals, inserts a Ball snapshot and prediction/outbox consequences, then commits. A wide/no-ball does not consume a legal-ball slot; byes/leg-byes do. An innings closes after the configured T20 limit (120 legal balls) or ten wickets. Sequence numbers continue across innings/cycles. API score endpoints read stored snapshots rather than recalculating a score from client state.
 
 The simulator can be a standalone process or enabled under the API supervisor. It requires SIMULATOR_DATABASE_URL, a direct session-stable PostgreSQL connection to the same database/schema as DATABASE_URL; it probes database identity and session advisory locks. PostgreSQL advisory locks and the worker supervisor coordinate processes and retry failures. These safeguards do not prove a production worker is running.
+
+### SportScore match discovery and detail
+
+The browser calls `GET /api/cricket/live`, `GET /api/cricket/fixtures?date=YYYY-MM-DD` and `GET /api/cricket/match?slug=...` through the configured FastAPI base URL. FastAPI makes read-only requests to SportScore's public cricket live, fixtures and match endpoints. Process-local TTLs are 60 seconds, 5 minutes and 30 seconds respectively; concurrent cache misses for one key share a fetch. On provider errors the API serves a bounded-age cached response with `X-SportScore-Stale` and `X-SportScore-Fetched-At`, or a generic unavailable response with short failure coalescing. It does not require a provider key and does not save aggregate provider scores into PostgreSQL. Fixtures are requested for the selected date. Provider status is classified in the frontend; ambiguous statuses remain in the provider-status section. The current frontend mapper displays aggregate score/innings fields and does not render provider player scorecards, squads or delivery commentary; it reports these as unavailable.
 
 ### WebSocket replay and live delivery
 
@@ -100,11 +110,19 @@ Chat history is readable publicly, while posting requires an authenticated fan. 
 
 backend/app/ai_service.py calls Google Gemini using server-side GEMINI_API_KEY and GEMINI_MODEL. Requests use constrained JSON/choice contracts. PostgreSQL-backed daily budgets, Ask reservation, per-minute throttle and cooldown are shared across processes.
 
-- **Commentary:** a worker reads committed balls, builds facts from stored fields, and asks Gemini for constrained short wording. It samples according to GEMINI_COMMENTARY_EVERY_N_BALLS (default 180). Every ball can receive factual fallback commentary; provider failures preserve fallback and retry state.
+- **Commentary:** an independent DB-polling worker selects committed deliveries without AI commentary in sequence order and attempts constrained Gemini wording for each one. It uses stored delivery facts and accepts only one of the verified options. It saves a clearly marked factual fallback when configuration, daily budget, throttle, provider or output validation prevents AI wording, and schedules retries. Simulator persistence and WebSocket fanout do not await this worker. Budgets and provider outages mean immediate AI wording cannot be guaranteed for every delivery.
 - **Ask the Match:** the application derives supported answers from persisted delivery facts. Known questions can be answered locally; Gemini classifies/selects wording only from verified candidate answers. The submitted question is part of provider context. Unsupported stats return unavailable instead of fabricated player/fixture data.
 - **Innings summaries:** worker detects completed innings, derives statistics and candidate highlights from ball history, and asks Gemini to select from those candidates. Summary claims have an expiry and can be reclaimed after a worker crash. Stored source-version watermarks invalidate a summary when ball history changes. Insufficient history and fallback statuses are explicit.
 
 AI provider availability and successful generation are runtime properties and are not established merely by these source paths.
+
+## Verification evidence
+
+- Full backend suite against a disposable local PostgreSQL 18 cluster: **161 passed, 2 skipped**. The cluster was migrated to `013_player_statistics (head)` before the run. The 50-client ordered WebSocket test and simulator, player-statistics, auth, prediction, chat, worker and migration tests passed. Two Redis-dependent tests were skipped because no disposable Redis service was configured.
+- Frontend Playwright suite: **43 passed**. SportScore fixtures/navigation/proxy-path tests use controlled responses; they establish client behavior, not external provider availability.
+- Frontend TypeScript production build: **passed**, with two non-blocking React Router `use client` warnings.
+- Unmocked local browser check: the frontend called only the local FastAPI proxy, which returned 503 because this environment could not open TCP 443 to `sportscore.com`. Real provider data display remains unverified here; this was a network limitation, not CORS.
+- No production database, deployment or mutation was used for these checks.
 
 ## API structure
 
@@ -129,6 +147,9 @@ All REST routes are under /api; FastAPI interactive documentation is at /docs in
 | GET /api/matches/{id}/commentary?since=&through= | Read stored ball commentary. |
 | GET /api/matches/{id}/innings-summaries | Page completed-innings summaries. |
 | GET /api/matches/{id}/innings/{innings}/summary | Read one innings summary. |
+| GET /api/cricket/live | Cached read-only SportScore live feed. |
+| GET /api/cricket/fixtures?date=YYYY-MM-DD | Cached read-only SportScore fixtures for the requested date. |
+| GET /api/cricket/match?slug=... | Cached read-only SportScore match overview for the selected provider slug. |
 | WS /ws?matchId=&since= | Ordered ball replay and live stream; optional chat subprotocol. |
 
 There is no public endpoint to ingest a real-world scorecard or external ball feed.
@@ -149,23 +170,27 @@ There is no public endpoint to ingest a real-world scorecard or external ball fe
 ### Current choices and limits
 
 - PostgreSQL is durable storage and recovery log. This simplifies replay and scoring but puts polling, transaction locks, outbox relay and workers on the database; database capacity and connection pool sizing limit scale.
+- SportScore integration is a server-side, read-only proxy with process-local caching. It keeps provider traffic out of the browser and does not create provider-backed database records. Cache entries are not shared across API instances.
 - Sequence-based replay gives clients an ordered cursor and recovers missed events. It is scoped to each API process's subscriber queues; Redis sends wake hints, not ball payloads. Outbox retention and operating policy are still needed.
 - The simulator is confined to demo; synthetic random deliveries demonstrate the feature without implying live coverage. Continuity depends on host uptime and correct worker/direct-database configuration.
 - AI is an optional enhancement. Budgets and fallback records limit Gemini dependency, but provider quotas, cost, latency and output quality remain operational concerns.
-- Current ball data has no batter/bowler identities, partnerships, venue, fixture schedule or external provider IDs.
+- Only simulator deliveries created after migration 013 carry fictional demo batter/bowler attribution. Existing rows remain unattributed, and no real SportScore player stats or scorecard are imported.
 - The prediction-results GET endpoint backfill write is a REST semantics concern and should move to a controlled scoring workflow or become read-only.
 
 ### Completed in source
 
 - Fan login/signup and server-enforced admin checks.
 - Persistent demo deliveries, score snapshots, predictions/results, chat, commentary and innings summaries.
+- SportScore read-only live/fixture/match proxy and browser match discovery/detail using provider slugs.
+- Fictional player attribution for demo deliveries and grounded top scorer, top wicket-taker, strike-rate and partnership answers when sufficient attributed history exists.
+- Per-delivery AI commentary attempts through a separate background worker, with labelled factual fallback and retry scheduling.
 - Ordered WebSocket replay/reconnect, transactional outbox and optional Redis wake notifications.
 - Gemini-backed moderation and constrained AI features with budgets/fallback behavior.
 
 ### Planned or not verified
 
-- Real-world fixture, score and ball ingestion/provider adapter: not implemented.
+- Real-world SportScore fixture/live/detail reads are implemented through a proxy; persistence, player scorecards, squads and delivery-level commentary imports are not implemented.
 - Production account provisioning and role verification: no usable test credentials were verified; public signup produces fans only.
 - Current production AI calls, worker uptime, Redis topology and multi-instance behavior: not verified by source inspection.
 - Full production end-to-end/accessibility audit and backend pytest run: not established by frontend tests/build.
-- Separate imported-match type, player-level scorecards, partnerships and verified source attribution: future work.
+- Real provider player statistics, player scorecards, squads and delivery-level commentary: unavailable in the mapped responses and not implemented. Demo player statistics use explicitly fictional identities.

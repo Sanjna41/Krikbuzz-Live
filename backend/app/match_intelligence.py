@@ -8,6 +8,9 @@ from sqlalchemy.orm import Session
 
 from app import ai_service
 from app.ball_models import Ball
+from app.player_statistics import (pair_after_innings_history, partnership,
+                                   player_strike_rate, top_scorer,
+                                   top_wicket_taker, batting_order)
 
 
 def commentary_options(ball: Ball) -> list[str]:
@@ -51,6 +54,16 @@ _LOCAL_QUESTIONS = {
     "run_rate": ("what is the current run rate", "what is the run rate", "current run rate"),
     "extras": ("how many extras have been scored", "current extras"),
     "last_ball": ("what happened on the last ball", "what was scored on the last ball"),
+    "top_scorer": ("who is the top scorer", "who is top scorer", "top scorer",
+                   "who scored the most runs", "who is the highest scorer", "highest scorer"),
+    "top_wicket_taker": ("who is the top wicket taker", "who is top wicket taker",
+                         "who is the top wicket-taker", "top wicket taker", "top wicket-taker",
+                         "highest wicket taker", "who took the most wickets"),
+    "strike_rate": ("what is the batter strike rate", "what is the current batter strike rate",
+                    "what is the batter's strike rate", "what is the current batter's strike rate",
+                    "what is the striker strike rate", "current strike rate", "strike rate"),
+    "partnership": ("what is the current partnership", "current partnership",
+                    "how many runs is the current partnership", "who is in the current partnership"),
     "unavailable": ("who is batting currently", "who is batting", "who is the current batter",
                     "which team is batting", "which team is batting currently"),
 }
@@ -138,6 +151,46 @@ def answer_match(db: Session, match_id: str, question: str) -> str:
         else:
             options = [f"The last delivery scored {last.total_runs} runs" + suffix,
                        f"There were {last.total_runs} runs on the last delivery" + suffix]
+    elif topic in {"top_scorer", "top_wicket_taker", "strike_rate", "partnership"}:
+        innings_balls = list(db.scalars(select(Ball).where(
+            Ball.match_id == match_id, Ball.innings == last.innings).order_by(Ball.seq)))
+        if not innings_balls or any(
+            ball.striker_id is None or ball.non_striker_id is None or ball.bowler_id is None
+            or ball.batter_faced is None or ball.bowler_credited_wicket is None
+            for ball in innings_balls
+        ):
+            return _UNAVAILABLE
+        if topic == "top_scorer":
+            result = top_scorer(db, match_id, last.innings)
+            if result is None:
+                return "No batter runs are recorded for this innings."
+            name, runs = result
+            return f"{name} is the top scorer in innings {last.innings} with {runs} runs."
+        if topic == "top_wicket_taker":
+            result = top_wicket_taker(db, match_id, last.innings)
+            if result is None:
+                return f"No bowler-credited wickets are recorded in innings {last.innings}."
+            name, wickets = result
+            unit = "wicket" if wickets == 1 else "wickets"
+            return f"{name} is the top wicket-taker in innings {last.innings} with {wickets} {unit}."
+        if last.innings_wickets >= 10 or last.legal_balls >= 120:
+            return f"There is no current batting partnership because innings {last.innings} is complete."
+        order = batting_order(db, match_id, last.innings)
+        pair = pair_after_innings_history(db, match_id, last.innings, order)
+        if pair is None:
+            return _UNAVAILABLE
+        if topic == "strike_rate":
+            result = player_strike_rate(db, match_id, last.innings, pair[0])
+            if result is None:
+                return "The current striker has no faced balls recorded for a strike rate."
+            name, runs, faced, rate = result
+            return f"{name}'s strike rate is {rate:.2f} ({runs} runs from {faced} balls)."
+        result = partnership(db, match_id, last.innings, pair)
+        if result is None:
+            return _UNAVAILABLE
+        striker_name, non_striker_name, runs, faced = result
+        return (f"The current partnership is {striker_name} and {non_striker_name}: "
+                f"{runs} runs from {faced} faced balls.")
     else:
         return "That statistic is not available from the stored delivery data."
     if _local_topic(question) == topic:

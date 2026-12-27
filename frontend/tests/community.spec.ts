@@ -49,6 +49,19 @@ test("fans can open match chat, send and receive messages", async ({ page }) => 
   await expect(chat.getByText("What a catch!")).toBeVisible();
 });
 
+test("Ask the Match submits a question and displays the grounded API answer", async ({ page }) => {
+  let submittedQuestion = "";
+  await page.route("**/api/matches/demo/ask", async route => {
+    submittedQuestion = route.request().postDataJSON().question as string;
+    await route.fulfill({ json: { answer: "The stored delivery data shows 42 runs." } });
+  });
+  await openChat(page);
+  await page.getByLabel("Question").fill("How many runs are recorded?");
+  await page.getByRole("button", { name: "Ask", exact: true }).click({ force: true });
+  await expect(page.getByText("The stored delivery data shows 42 runs.", { exact: true })).toBeVisible();
+  expect(submittedQuestion).toBe("How many runs are recorded?");
+});
+
 
 async function openChat(page: import("@playwright/test").Page,
                         onSocket?: (socket: WebSocketRoute) => void) {

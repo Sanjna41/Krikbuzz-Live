@@ -229,8 +229,6 @@ def test_commentary_attempt_fallback_and_persistence_logs_are_safe(caplog, monke
             return Transaction()
 
     monkeypatch.setattr(commentary_worker, "bound_transaction", lambda db: None)
-    monkeypatch.setattr(commentary_worker, "get_settings",
-                        lambda: SimpleNamespace(gemini_commentary_every_n_balls=1))
     assert commentary_worker.process_ball(Sessions, 1,
                                           lambda delivery: commentary_options(delivery)[0])
     def provider_failure(delivery):
@@ -238,7 +236,7 @@ def test_commentary_attempt_fallback_and_persistence_logs_are_safe(caplog, monke
     assert commentary_worker.process_ball(Sessions, 1, provider_failure)
     assert "Commentary generation attempt" in caplog.text
     assert "Commentary generation accepted" in caplog.text
-    assert "Commentary fallback exception=RuntimeError category=worker_error" in caplog.text
+    assert "Commentary fallback seq=1 exception=RuntimeError category=worker_error" in caplog.text
     assert "Commentary persistence succeeded source=ai" in caplog.text
     assert "Commentary persistence succeeded source=fallback" in caplog.text
     assert "private provider response" not in caplog.text
@@ -615,7 +613,7 @@ def test_two_api_instances_and_standalone_simulator():
         with root.begin() as conn:
             conn.execute(text(f'CREATE TABLE "{schema}".alembic_version (version_num varchar(32) PRIMARY KEY)'))
             conn.execute(text(f'INSERT INTO "{schema}".alembic_version VALUES (:version)'),
-                         {"version": "012_summary_watermark_baseline"})
+                         {"version": "013_player_statistics"})
         with sessions.begin() as db:
             db.add(Match(id="demo", team_a="A", team_b="B", status="scheduled",
                          is_demo=True, simulation_enabled=True))

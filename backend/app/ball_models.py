@@ -1,6 +1,8 @@
 from datetime import datetime
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint, func
+from sqlalchemy import (Boolean, CheckConstraint, DateTime, ForeignKey,
+                        ForeignKeyConstraint, Index, Integer, String,
+                        UniqueConstraint, func)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -26,6 +28,43 @@ class Ball(Base):
             "innings_runs >= 0 AND innings_wickets BETWEEN 0 AND 10 AND legal_balls BETWEEN 0 AND 120",
             name="ck_balls_snapshot",
         ),
+        ForeignKeyConstraint(["match_id", "striker_id"],
+                             ["match_players.match_id", "match_players.player_id"],
+                             name="fk_balls_striker_match_player"),
+        ForeignKeyConstraint(["match_id", "non_striker_id"],
+                             ["match_players.match_id", "match_players.player_id"],
+                             name="fk_balls_non_striker_match_player"),
+        ForeignKeyConstraint(["match_id", "bowler_id"],
+                             ["match_players.match_id", "match_players.player_id"],
+                             name="fk_balls_bowler_match_player"),
+        ForeignKeyConstraint(["match_id", "dismissed_player_id"],
+                             ["match_players.match_id", "match_players.player_id"],
+                             name="fk_balls_dismissed_match_player"),
+        CheckConstraint(
+            "(striker_id IS NULL AND non_striker_id IS NULL) OR "
+            "(striker_id IS NOT NULL AND non_striker_id IS NOT NULL AND striker_id <> non_striker_id)",
+            name="ck_balls_batting_pair",
+        ),
+        CheckConstraint(
+            "(striker_id IS NULL AND batter_faced IS NULL) OR "
+            "(striker_id IS NOT NULL AND batter_faced IS NOT NULL)",
+            name="ck_balls_batter_faced_attribution",
+        ),
+        CheckConstraint(
+            "(bowler_id IS NULL AND bowler_credited_wicket IS NULL) OR "
+            "(bowler_id IS NOT NULL AND bowler_credited_wicket IS NOT NULL)",
+            name="ck_balls_bowler_wicket_attribution",
+        ),
+        CheckConstraint(
+            "dismissed_player_id IS NULL OR "
+            "(is_wicket AND striker_id IS NOT NULL AND non_striker_id IS NOT NULL AND "
+            "(dismissed_player_id = striker_id OR dismissed_player_id = non_striker_id))",
+            name="ck_balls_dismissed_player",
+        ),
+        CheckConstraint("bowler_credited_wicket IS NOT TRUE OR is_wicket",
+                        name="ck_balls_credited_wicket_is_wicket"),
+        CheckConstraint("striker_id IS NULL OR NOT is_wicket OR dismissed_player_id IS NOT NULL",
+                        name="ck_balls_known_wicket_dismissal"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -41,6 +80,12 @@ class Ball(Base):
     is_legal: Mapped[bool] = mapped_column(Boolean, nullable=False)
     is_wicket: Mapped[bool] = mapped_column(Boolean, nullable=False)
     wicket_type: Mapped[str | None] = mapped_column(String(32))
+    striker_id: Mapped[str | None] = mapped_column(String(64))
+    non_striker_id: Mapped[str | None] = mapped_column(String(64))
+    bowler_id: Mapped[str | None] = mapped_column(String(64))
+    dismissed_player_id: Mapped[str | None] = mapped_column(String(64))
+    batter_faced: Mapped[bool | None] = mapped_column(Boolean)
+    bowler_credited_wicket: Mapped[bool | None] = mapped_column(Boolean)
     innings_runs: Mapped[int] = mapped_column(Integer, nullable=False)
     innings_wickets: Mapped[int] = mapped_column(Integer, nullable=False)
     legal_balls: Mapped[int] = mapped_column(Integer, nullable=False)

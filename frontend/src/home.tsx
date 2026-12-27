@@ -10,6 +10,7 @@ import { useLiveFeed } from "./useLiveFeed";
 import { InningsSummaryPanel } from "./inningsSummary";
 import { useRecentCommentary } from "./useCommentary";
 import type { Ball, Match } from "./types";
+import { SportScoreMatchHub } from "./sportScoreViews";
 
 export interface MatchData {
   matches: Match[]; loading: boolean; error: string | null; retry: () => void;
@@ -88,7 +89,7 @@ function category(match: Match): Category {
   return "All";
 }
 
-export function MatchCentre({ data, mode = "home" }: { data: MatchData; mode?: "home" | "live" | "all" }) {
+export function MatchCentre({ data, mode = "home" }: { data: MatchData; mode?: "home" | "live" | "all" | "demo" }) {
   const [selected, setSelected] = useState<Category | null>(null);
   const available = new Set(data.matches.map(category));
   const tabs: Category[] = ["Live", "Upcoming", "Completed", "All"].filter(
@@ -98,13 +99,15 @@ export function MatchCentre({ data, mode = "home" }: { data: MatchData; mode?: "
   const active = selected && tabs.includes(selected) ? selected : tabs[0];
   const matches = data.matches.filter(m => {
     if (mode === "live") return category(m) === "Live";
+    if (mode === "demo") return m.is_demo;
     if (mode === "all") return true;
     return active === "All" ? true : category(m) === active;
   });
   return <section className="shell centre-section" id="match-centre" aria-labelledby="centre-title">
     <div className="section-heading">
       <div><span className="eyebrow"><Radio size={14} /> MATCH COVERAGE</span>
-        <h2 id="centre-title">{mode === "live" ? "Live Matches" : mode === "all" ? "All Matches" : "The Match Centre"}</h2>
+        <h2 id="centre-title">{mode === "live" ? "Live Matches" : mode === "demo" ? "Simulated demo match" : mode === "all" ? "All Matches" : "The Match Centre"}</h2>
+        {mode === "demo" && <p className="muted">Simulated delivery sequence, kept separate from SportScore matches.</p>}
       </div>
       {mode === "home" && <Link className="subtle-link" to="/matches">All matches <ArrowRight size={16} /></Link>}
     </div>
@@ -194,6 +197,7 @@ export function HomePage({ data }: { data: MatchData }) {
         </div>
       </div>
     </section>
+    <SportScoreMatchHub compact />
     {commentaryMatch ? <FeaturedMatch key={commentaryMatch.id} match={commentaryMatch} showScore={!!featured} />
       : <section className="shell editorial-section" id="ai-commentary" aria-labelledby="ai-commentary-title">
         <h2 id="ai-commentary-title">AI Commentary</h2><p className="muted">{data.loading ? "Waiting for match data…" : "No match commentary available yet."}</p>

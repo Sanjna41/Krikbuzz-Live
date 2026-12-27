@@ -99,9 +99,11 @@ def moderate(text: str) -> bool:
 def question_topic(question: str) -> str:
     return classify(
         "Identify the requested statistic for the latest innings. Choose score, overs, run_rate, "
-        "wickets, extras, last_ball, or unsupported. Use unsupported for player statistics, "
-        "other innings, predictions or anything not covered by these choices.",
-        question, "topic", ["score", "overs", "run_rate", "wickets", "extras", "last_ball", "unsupported"],
+        "wickets, extras, last_ball, top_scorer, top_wicket_taker, strike_rate, partnership, "
+        "or unsupported. Use a player-statistic label only for a question about the latest innings. "
+        "Use unsupported for other innings, predictions or anything not covered by these choices.",
+        question, "topic", ["score", "overs", "run_rate", "wickets", "extras", "last_ball",
+                            "top_scorer", "top_wicket_taker", "strike_rate", "partnership", "unsupported"],
         purpose="ask",
     )
 

@@ -13,6 +13,11 @@ from app.ball_models import Ball
 from app.database import (bound_transaction, engine, create_direct_engine,
                           verify_lock_owner, verify_same_database, verify_session_locks)
 from app.models import Match
+from app.player_statistics import (batting_order, bowler_for_over,
+                                   bowler_gets_wicket_credit,
+                                   delivery_counts_as_faced,
+                                   pair_after_innings_history, starting_pair,
+                                   bowling_order)
 from app.predictions import on_delivery
 from app.event_outbox_models import enqueue
 
@@ -28,6 +33,7 @@ class Delivery:
     extras: int = 0
     extra_type: str | None = None
     wicket_type: str | None = None
+    dismissed_end: str = "striker"
 
     def __post_init__(self):
         if self.runs_off_bat < 0 or self.extras < 0:
@@ -38,6 +44,10 @@ class Delivery:
             raise ValueError("Extras and extra type must agree")
         if self.extra_type in ("wide", "bye", "leg_bye") and self.runs_off_bat:
             raise ValueError("These extras cannot include bat runs")
+        if self.dismissed_end not in ("striker", "non_striker"):
+            raise ValueError("Dismissed end must be striker or non_striker")
+        if self.wicket_type is None and self.dismissed_end != "striker":
+            raise ValueError("A dismissed end requires a wicket")
 
     @property
     def legal(self) -> bool:
@@ -74,9 +84,23 @@ def append_delivery(db: Session, match_id: str, delivery: Delivery) -> Ball | No
     runs = previous.innings_runs if previous else 0
     wickets = previous.innings_wickets if previous else 0
     legal = previous.legal_balls if previous else 0
-    if legal >= 120 or wickets >= 10:
+    starts_innings = previous is None or legal >= 120 or wickets >= 10
+    if previous is not None and (legal >= 120 or wickets >= 10):
         innings += 1
         runs = wickets = legal = 0
+    batting = batting_order(db, match_id, innings)
+    bowling = bowling_order(db, match_id, innings)
+    pair = starting_pair(batting) if starts_innings else pair_after_innings_history(
+        db, match_id, innings, batting)
+    bowler = bowler_for_over(bowling, legal // 6) if pair is not None else None
+    # Never write partial attribution for an inning whose starting state is unknown.
+    if pair is None or bowler is None:
+        pair = None
+        bowler = None
+    striker_id, non_striker_id = pair if pair is not None else (None, None)
+    dismissed_player_id = None
+    if delivery.wicket_type is not None and pair is not None:
+        dismissed_player_id = striker_id if delivery.dismissed_end == "striker" else non_striker_id
     ball = Ball(
         match_id=match_id, seq=seq, innings=innings,
         over_number=legal // 6, ball_number=legal % 6 + 1,
@@ -84,6 +108,13 @@ def append_delivery(db: Session, match_id: str, delivery: Delivery) -> Ball | No
         extra_type=delivery.extra_type, total_runs=delivery.runs_off_bat + delivery.extras,
         is_legal=delivery.legal, is_wicket=delivery.wicket_type is not None,
         wicket_type=delivery.wicket_type,
+        striker_id=striker_id,
+        non_striker_id=non_striker_id,
+        bowler_id=bowler,
+        dismissed_player_id=dismissed_player_id,
+        batter_faced=delivery_counts_as_faced(delivery.extra_type) if pair is not None else None,
+        bowler_credited_wicket=(bowler_gets_wicket_credit(delivery.wicket_type)
+                                if bowler is not None else None),
         innings_runs=runs + delivery.runs_off_bat + delivery.extras,
         innings_wickets=wickets + int(delivery.wicket_type is not None),
         legal_balls=legal + int(delivery.legal),

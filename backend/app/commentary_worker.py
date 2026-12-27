@@ -19,10 +19,6 @@ LOCK_NAMESPACE = 18008008
 POLL_SECONDS = 1
 
 
-def should_generate_ai(ball):
-    return (ball.seq - 1) % get_settings().gemini_commentary_every_n_balls == 0
-
-
 def process_ball(sessions, ball_id: int, generate=None) -> bool:
     """The transaction lock is released on commit, rollback, or worker death."""
     generate = generate or generate_commentary
@@ -40,30 +36,24 @@ def process_ball(sessions, ball_id: int, generate=None) -> bool:
         if row and (row.source == "ai" or (row.next_attempt_at and row.next_attempt_at > now)):
             return False
         retry_at = None
-        sampled = should_generate_ai(ball)
-        if not sampled:
+        try:
+            log.info("Commentary generation attempt seq=%d", ball.seq)
+            wording = generate(ball)
+            if wording not in commentary_options(ball):
+                raise ValueError("Unverified commentary")
+            source = "ai"
+            log.info("Commentary generation accepted seq=%d", ball.seq)
+        except ai_budget.BudgetDeferred as exc:
+            retry_at = exc.retry_at
             wording = commentary_options(ball)[0]
             source = "fallback"
-            log.info("Commentary fallback source=unsampled")
-        else:
-            try:
-                log.info("Commentary generation attempt")
-                wording = generate(ball)
-                if wording not in commentary_options(ball):
-                    raise ValueError("Unverified commentary")
-                source = "ai"
-                log.info("Commentary generation accepted")
-            except ai_budget.BudgetDeferred as exc:
-                retry_at = exc.retry_at
-                wording = commentary_options(ball)[0]
-                source = "fallback"
-                log.warning("Commentary fallback exception=%s category=%s",
-                            type(exc).__name__, safe_error_category(exc))
-            except Exception as exc:
-                log.warning("Commentary fallback exception=%s category=%s",
-                            type(exc).__name__, safe_error_category(exc))
-                wording = commentary_options(ball)[0]
-                source = "fallback"
+            log.warning("Commentary fallback seq=%d exception=%s category=%s",
+                        ball.seq, type(exc).__name__, safe_error_category(exc))
+        except Exception as exc:
+            log.warning("Commentary fallback seq=%d exception=%s category=%s",
+                        ball.seq, type(exc).__name__, safe_error_category(exc))
+            wording = commentary_options(ball)[0]
+            source = "fallback"
         attempts = row.attempts + 1 if row else 1
         if row is None:
             row = BallCommentary(ball_id=ball_id)
@@ -73,7 +63,7 @@ def process_ball(sessions, ball_id: int, generate=None) -> bool:
         row.attempts = attempts
         row.updated_at = now
         row.next_attempt_at = None
-        if source == "fallback" and sampled:
+        if source == "fallback":
             row.next_attempt_at = max(datetime.now(timezone.utc) + timedelta(
                 seconds=min(300, 15 * 2 ** min(attempts - 1, 5))), retry_at or now)
     log.info("Commentary persistence succeeded source=%s", source)

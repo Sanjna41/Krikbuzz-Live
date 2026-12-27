@@ -19,6 +19,7 @@ from app.prediction_routes import router as prediction_router
 from app.community_routes import router as community_router
 from app.commentary_routes import router as commentary_router
 from app.innings_summary_routes import router as innings_summary_router
+from app.sportscore_routes import router as sportscore_router
 from app.simulation import DEMO_ID, set_simulation
 from app.models import Match, User
 from app.predictions import finalize_match
@@ -81,6 +82,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-SportScore-Stale", "X-SportScore-Fetched-At"],
 )
 app.include_router(ball_router)
 app.include_router(realtime_router)
@@ -89,6 +91,7 @@ app.include_router(prediction_router)
 app.include_router(community_router)
 app.include_router(commentary_router)
 app.include_router(innings_summary_router)
+app.include_router(sportscore_router)
 
 
 @app.get("/api/health")

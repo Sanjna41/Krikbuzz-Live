@@ -91,14 +91,12 @@ def test_retry_after_http_date_and_invalid_values():
         assert ai_budget._retry_delay(value, now) is None
 
 
-def test_unsampled_ball_persists_fallback_without_provider(budget_sessions, monkeypatch):
+def test_each_delivery_attempts_ai_and_persists_verified_fallback_if_rejected(budget_sessions, monkeypatch):
     from app import commentary_worker
     from app.ball_models import Ball
     from app.commentary_models import BallCommentary
     from app.models import Match
 
-    monkeypatch.setattr(commentary_worker, "get_settings",
-                        lambda: SimpleNamespace(gemini_commentary_every_n_balls=2))
     with budget_sessions.begin() as db:
         db.add(Match(id="budget", team_a="A", team_b="B"))
         db.flush()
@@ -109,15 +107,16 @@ def test_unsampled_ball_persists_fallback_without_provider(budget_sessions, monk
         db.flush()
         ball_id = ball.id
 
-    def unexpected_provider(ball):
-        pytest.fail("Unsampled delivery called the provider")
+    from app.match_intelligence import commentary_options
+    def invalid_provider_result(ball):
+        return "Invented match event."
 
-    assert commentary_worker.process_ball(budget_sessions, ball_id, unexpected_provider)
+    assert commentary_worker.process_ball(budget_sessions, ball_id, invalid_provider_result)
     with budget_sessions() as db:
         row = db.get(BallCommentary, ball_id)
         assert row.source == "fallback"
-        assert row.next_attempt_at is None
-        assert row.text
+        assert row.next_attempt_at is not None
+        assert row.text == commentary_options(db.get(Ball, ball_id))[0]
 
 
 def test_provider_429_sets_shared_cooldown_and_prevents_repeat(budget_sessions, monkeypatch):

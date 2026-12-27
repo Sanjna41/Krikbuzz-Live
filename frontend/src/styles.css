@@ -473,3 +473,59 @@ dd { font-size: 13px; font-weight: 650; text-align: right; }
 .innings-summary { margin: 20px 0; }
 .innings-highlights { display: grid; gap: 10px; padding-left: 24px; margin: 14px 0 0; }
 .innings-highlights li { padding: 8px 10px; border-left: 2px solid var(--lime); background: #172438; border-radius: 4px; overflow-wrap: anywhere; }
+
+.sportscore-section { margin-top: 38px; }
+.sportscore-section-compact { margin-top: 30px; }
+.sportscore-heading-actions { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; justify-content: flex-end; }
+.sportscore-date { display: grid; gap: 6px; color: var(--muted); font-size: 12px; font-weight: 650; }
+.sportscore-date input { min-height: 40px; padding: 0 10px; color: var(--ink); background: var(--surface); border: 1px solid var(--border); border-radius: 9px; }
+.sportscore-fixture-freshness { margin: 10px 0 0; }
+.freshness-label { color: var(--muted); font-size: 12px; }
+.sportscore-refresh { display: inline-flex; align-items: center; gap: 6px; }
+.sportscore-credit { display: inline-flex; align-items: center; gap: 4px; margin-top: 16px; color: var(--lime); font-size: 12px; font-weight: 700; }
+.sportscore-credit:hover { text-decoration: underline; }
+.sportscore-card { border-top: 2px solid #719f4c; }
+.sportscore-card-featured { border-color: #829c49; background: linear-gradient(120deg, #1c2a36, #14202d); }
+.provider-side-logo { width: 30px; height: 30px; object-fit: contain; }
+.sportscore-card-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.sportscore-competition { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; text-align: right; }
+.sportscore-competition img { width: 18px; height: 18px; object-fit: contain; }
+.sportscore-teams { display: grid; gap: 11px; }
+.sportscore-team { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; align-items: center; gap: 10px; min-width: 0; }
+.sportscore-team img { width: 30px; height: 30px; object-fit: contain; border-radius: 6px; }
+.sportscore-team strong { min-width: 0; overflow-wrap: anywhere; }
+.sportscore-team > strong:last-child { font-size: 16px; font-variant-numeric: tabular-nums; }
+.score-unavailable, .provider-detail-unavailable { color: var(--muted); font-size: 12px; }
+.sportscore-meta { display: grid; gap: 5px; border-top: 1px solid var(--border); padding-top: 11px; color: var(--muted); font-size: 12px; }
+.sportscore-inline-error { margin: 10px 0 0; color: #ffbdc4; font-size: 12px; }
+.sportscore-detail-page { padding-bottom: 25px; }
+.provider-match-hero { padding: clamp(20px, 4vw, 38px); margin-top: 8px; background: linear-gradient(130deg, #17253a, #111a29); }
+.provider-match-kicker { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.provider-competition { display: flex; align-items: center; gap: 9px; margin: 20px 0 0; color: var(--lime); font-weight: 700; }
+.provider-competition img { width: 28px; height: 28px; object-fit: contain; }
+.provider-match-hero h1 { margin: 8px 0 25px; font-size: clamp(28px, 5vw, 52px); line-height: 1.08; letter-spacing: -.06em; }
+.provider-match-hero h1 span, .provider-vs { color: var(--muted); font-size: .7em; }
+.provider-full-scores { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 18px; padding: 20px; border: 1px solid var(--border); border-radius: 14px; background: #0c1421; }
+.provider-full-scores > div { display: grid; gap: 5px; min-width: 0; }
+.provider-full-scores img { width: 34px; height: 34px; object-fit: contain; }
+.provider-full-scores > div:last-child { text-align: right; }
+.provider-full-scores strong { font-size: clamp(23px, 4vw, 40px); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.provider-full-scores span:not(.provider-vs) { color: var(--muted); font-size: 13px; }
+.provider-match-facts { display: flex; flex-wrap: wrap; gap: 14px 28px; margin: 19px 0 0; }
+.provider-match-facts > div { min-width: 0; }
+.provider-match-facts dd { margin: 3px 0 0; font-size: 14px; }
+.provider-innings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 18px; }
+.provider-innings { padding: 20px; }
+.provider-innings h2, .provider-data-limit h2 { font-size: 20px; }
+.provider-innings-list { display: grid; gap: 8px; margin-top: 14px; }
+.provider-innings-row { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; padding: 10px 0; border-top: 1px solid var(--border); }
+.provider-innings-row > strong { font-size: 20px; font-variant-numeric: tabular-nums; }
+.provider-innings-row > span { color: var(--muted); font-size: 12px; }
+.provider-data-limit { margin-top: 18px; padding: 20px; }
+.provider-data-limit p { color: var(--muted); font-size: 13px; line-height: 1.6; margin-bottom: 0; }
+@media (max-width: 560px) {
+  .sportscore-heading-actions { justify-content: flex-start; }
+  .provider-innings-grid { grid-template-columns: minmax(0, 1fr); }
+  .provider-match-kicker { align-items: flex-start; flex-direction: column; }
+  .provider-full-scores { gap: 8px; padding: 14px; }
+}

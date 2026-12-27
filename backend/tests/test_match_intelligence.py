@@ -197,7 +197,6 @@ def test_ask_uses_verified_facts_and_handles_failures(intelligence_db, monkeypat
 
 def test_new_deliveries_get_distinct_grounded_commentary(intelligence_db, monkeypatch):
     from app import commentary_worker
-    monkeypatch.setattr(commentary_worker, "should_generate_ai", lambda ball: True)
     with intelligence_db.begin() as db:
         db.add(Match(id="test", team_a="A", team_b="B"))
         db.flush()
@@ -213,6 +212,25 @@ def test_new_deliveries_get_distinct_grounded_commentary(intelligence_db, monkey
         assert db.get(BallCommentary, second).source == "ai"
         assert db.get(BallCommentary, first).source == "fallback"
         assert db.get(Ball, second).seq == 2
+
+
+def test_every_persisted_delivery_is_queued_for_ai_commentary(intelligence_db, monkeypatch):
+    from app import commentary_worker
+    attempts = []
+    with intelligence_db.begin() as db:
+        db.add(Match(id="all-ai", team_a="A", team_b="B"))
+        db.flush()
+        ids = [seed_ball(db, seq, match_id="all-ai").id for seq in range(1, 5)]
+
+    def generate(ball):
+        attempts.append(ball.seq)
+        return commentary_options(ball)[0]
+
+    monkeypatch.setattr(commentary_worker, "generate_commentary", generate)
+    assert run_batch(intelligence_db) == 4
+    with intelligence_db() as db:
+        assert attempts == [1, 2, 3, 4]
+        assert [db.get(BallCommentary, ball_id).source for ball_id in ids] == ["ai"] * 4
 
 
 def test_existing_login_and_chat_contracts(intelligence_db, monkeypatch):

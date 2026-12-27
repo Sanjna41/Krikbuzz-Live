@@ -41,14 +41,18 @@ def test_summary_watermark_migrations_invalidate_existing_rows_and_round_trip():
 
     try:
         migrate("upgrade", "010_summary_scan_index")
-        with sessions.begin() as db:
-            db.add(Match(id="old-summary", team_a="A", team_b="B", status="completed",
-                         is_demo=False))
-            db.flush()
-            db.add(Ball(match_id="old-summary", seq=1, innings=1, over_number=0, ball_number=1,
-                        runs_off_bat=1, extras=0, extra_type=None, total_runs=1,
-                        is_legal=True, is_wicket=False, wicket_type=None,
-                        innings_runs=1, innings_wickets=0, legal_balls=1))
+        with engine.begin() as conn:
+            conn.execute(text("""
+                INSERT INTO matches (id, team_a, team_b, status, is_demo, simulation_enabled)
+                VALUES ('old-summary', 'A', 'B', 'completed', false, false)
+            """))
+            # Exercise the 010 schema before later migrations add attribution columns.
+            conn.execute(text("""
+                INSERT INTO balls (match_id, seq, innings, over_number, ball_number,
+                    runs_off_bat, extras, extra_type, total_runs, is_legal, is_wicket,
+                    wicket_type, innings_runs, innings_wickets, legal_balls)
+                VALUES ('old-summary', 1, 1, 0, 1, 1, 0, NULL, 1, true, false, NULL, 1, 0, 1)
+            """))
         # Simulate the persistent result created before source_version existed.
         with engine.begin() as conn:
             conn.execute(text(f"""
@@ -79,10 +83,12 @@ def test_summary_watermark_migrations_invalidate_existing_rows_and_round_trip():
 
         # Delivery mutations and baseline invalidation remain transactional.
         with sessions.begin() as db:
-            db.add(Ball(match_id="old-summary", seq=2, innings=1, over_number=0,
-                        ball_number=2, runs_off_bat=0, extras=0, extra_type=None,
-                        total_runs=0, is_legal=True, is_wicket=False, wicket_type=None,
-                        innings_runs=1, innings_wickets=0, legal_balls=2))
+            db.execute(text("""
+                INSERT INTO balls (match_id, seq, innings, over_number, ball_number,
+                    runs_off_bat, extras, extra_type, total_runs, is_legal, is_wicket,
+                    wicket_type, innings_runs, innings_wickets, legal_balls)
+                VALUES ('old-summary', 2, 1, 0, 2, 0, 0, NULL, 0, true, false, NULL, 1, 0, 2)
+            """))
         with sessions() as db:
             assert db.get(InningsHistoryVersion, ("old-summary", 1)).version == prior_version + 1
         with sessions.begin() as db:

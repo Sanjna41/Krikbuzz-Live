@@ -81,7 +81,8 @@ test("loading, error, retry and empty states", async ({ page }) => {
   await expect(page.getByText("Loading matches…")).toBeVisible();
   resolveRequest();
   await expect(page.getByRole("alert")).toBeVisible();
-  await page.getByRole("button", { name: "Try again" }).click();
+  await page.getByRole("region", { name: "The Match Centre" })
+    .getByRole("button", { name: "Try again" }).click();
   await expect(page.getByText("No matches available")).toBeVisible();
 });
 

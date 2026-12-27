@@ -1,6 +1,6 @@
 # Krikbuzz Live
 
-Krikbuzz Live is a cricket match centre for following a persistent ball-by-ball scoreboard, making over-run predictions, chatting with other fans, and viewing AI-assisted match commentary and innings summaries. The checked-in application seeds a simulated demo match (Demo Royals vs Demo Strikers); it does not ingest real-world fixtures or live scores from a cricket data provider.
+Krikbuzz Live is a cricket match centre for following live cricket information, a persistent demo scoreboard, over-run predictions, fan chat, and AI-assisted commentary and innings summaries. SportScore match discovery and match details are requested through a read-only FastAPI proxy. The separate Demo Royals vs Demo Strikers match remains simulated and is the only match that accepts generated ball events.
 
 ## Features and technology
 
@@ -9,6 +9,8 @@ Krikbuzz Live is a cricket match centre for following a persistent ball-by-ball 
 - Ordered WebSocket replay and live updates, with optional Redis Pub/Sub wake notifications and PostgreSQL polling fallback.
 - JWT authentication, fan/admin roles, over-run predictions and leaderboard, match chat with AI moderation, AI commentary, Ask the Match and innings summaries.
 - PostgreSQL-backed demo simulator that generates deliveries for the demo match only.
+- SportScore live matches, date-based fixtures and match overviews through a cached backend proxy; player scorecards, squads and delivery commentary are not implemented by the current match-centre mapper and are reported as unavailable.
+- Fictional player attribution and grounded batter/bowler statistics for newly generated demo deliveries; legacy balls remain unattributed.
 
 ## Live links
 
@@ -54,7 +56,7 @@ In another terminal:
     Copy-Item .env.example .env
     npm.cmd run dev
 
-Open http://127.0.0.1:5173. The Vite development proxy forwards API and WebSocket paths to BACKEND_URL (local backend by default).
+Open http://127.0.0.1:5173. The Vite development proxy forwards API and WebSocket paths to BACKEND_URL (local backend by default). SportScore browser requests use the same configured FastAPI base URL and do not call SportScore directly.
 
 To run the demo simulator locally, start a separate process from backend after the database schema is ready. Set JWT_SECRET_KEY, SIMULATOR_DATABASE_URL to a direct, session-stable endpoint, and DATABASE_URL so both database URLs point to the same database and schema:
 
@@ -92,10 +94,11 @@ Optional settings implemented by backend/app/config.py or backend/app/main.py:
 | GEMINI_MODEL | Gemini model name; source default is gemini-3.5-flash-lite. |
 | GEMINI_DAILY_REQUEST_BUDGET, GEMINI_COMMENTARY_DAILY_BUDGET, GEMINI_ASK_RESERVED_REQUESTS, GEMINI_SUMMARY_DAILY_BUDGET | Shared daily request budgets and protected Ask allocation. Defaults are defined in backend/app/config.py. |
 | GEMINI_REQUESTS_PER_MINUTE | Shared request throttle; source default is 12. |
-| GEMINI_COMMENTARY_EVERY_N_BALLS | Commentary sampling interval; source default is 180. |
 | GEMINI_BACKOFF_BASE_SECONDS, GEMINI_BACKOFF_MAX_SECONDS | Retry backoff bounds. |
 | REDIS_URL | Optional Redis Pub/Sub connection for realtime wake notifications. PostgreSQL polling remains the fallback. |
 | REDIS_CHANNEL | Pub/Sub channel; source default is krikbuzz:realtime:v1. |
+
+SportScore uses its public documented cricket endpoints through the backend proxy and does not require a provider key in this implementation. The API applies a 60-second live cache, 5-minute fixture cache and 30-second match-detail cache, coalesces concurrent misses per endpoint, and serves bounded stale data on provider failure. No provider response is stored in the Krikbuzz database.
 
 The backend example file does not list every optional source setting, including JWT_ALGORITHM, ACCESS_TOKEN_EXPIRE_MINUTES, CORS_ALLOWED_ORIGINS, GEMINI_API_KEY, GEMINI_MODEL, GEMINI_SUMMARY_DAILY_BUDGET and REDIS_CHANNEL. BACKEND_URL appears in that example but is not a backend Settings field; the Vite proxy setting belongs to the frontend.
 
@@ -124,29 +127,31 @@ Status is based on checked-in source, not on screenshots or assumptions about de
 | Feature | Source status | Notes |
 | --- | --- | --- |
 | Authentication and roles | Implemented | Signup/login, JWT validation, database-backed users and fan/admin role checks. A usable submission login was not verified. |
-| Persistent scoreboard and ball history | Implemented for demo simulator | PostgreSQL stores deliveries and score snapshots with sequence uniqueness and validation. No real-world ball ingestion/provider adapter is present. |
+| Persistent scoreboard and ball history | Implemented for demo simulator | PostgreSQL stores demo deliveries and score snapshots with sequence uniqueness and validation. SportScore aggregate scores never enter the demo ball sequence. |
 | WebSocket replay/live delivery | Implemented in source | Ordered replay by sequence, live polling, reconnect cursor and optional Redis wakeups. Multi-instance production configuration is unverified. |
 | Predictions and leaderboard | Implemented | One prediction per fan, match, innings and over; locked-over rejection and points/results. GET /prediction-results currently backfills and commits results, so it has a database side effect despite its GET method. |
 | Chat and moderation | Implemented | Authenticated fan messages, bounded text, per-user/match attempt rate limit and Gemini moderation path. Provider availability in production is unverified. |
-| AI commentary | Implemented with fallback | Commentary worker stores AI or factual fallback commentary; availability depends on configuration and worker runtime. |
+| AI commentary | Implemented with fallback | Background worker attempts constrained Gemini commentary for every persisted delivery and stores labelled factual fallback with retry scheduling when generation is unavailable. Shared budgets, provider health and worker runtime can delay or prevent AI wording. |
 | Ask the Match | Implemented with limits | Answers derive from stored delivery facts; Gemini selects wording from verified choices. Unsupported facts are reported unavailable. |
 | AI innings summaries | Implemented with fallback | Completed innings are summarized from stored deliveries; summaries can have insufficient or fallback status when data/provider is unavailable. |
 | Responsive/accessibility states | Partially implemented | Frontend includes loading, error and empty states and responsive layouts, but automated tests do not constitute a full accessibility/mobile audit. |
-| Real-world cricket fixtures and live scores | Not implemented | No verified external cricket integration; the current database model has no fixture date/venue/provider fields. |
+| SportScore live/fixture discovery and match overview | Implemented in source via FastAPI proxy | Live feed refreshes on a 60-second client interval; fixtures are date-based; match detail uses the selected provider slug. Provider scores are separate from demo persistence. The current mapper does not render provider scorecards, squads or delivery-level commentary. |
+| Player-level statistics | Implemented for attributed demo deliveries | Migration 013 adds Team, Player, MatchPlayer and nullable delivery attribution. Demo identities are explicitly fictional; historical unattributed balls are not backfilled. Real provider player data is not imported. |
 
 ## Testing record
 
 Latest verified checks:
 
-- Backend focused database-independent tests: **37 passed**. The complete PostgreSQL-backed backend suite was not run.
-- `npm.cmd test` - Playwright: **34 passed**, 0 failed, 0 skipped. Tests use controlled/mock API and WebSocket responses; they do not prove production integration.
-- `npm.cmd run build` - **passed**. Vite reported non-blocking dependency `use client` warnings during the build.
+- Backend: **161 passed, 2 skipped** on a disposable local PostgreSQL 18 cluster. Migration head verified as `013_player_statistics`. The skips are Redis Pub/Sub tests; no disposable Redis service was available.
+- Frontend: `npm.cmd test` - Playwright **43 passed**. UI/provider contract tests use controlled responses; they do not verify live provider availability.
+- Frontend: `npm.cmd run build` - **passed**. Vite emitted two non-blocking React Router `use client` directive warnings.
+- Real provider browser check: **blocked** in this environment. DNS resolved, but TCP 443 to `sportscore.com` failed; the local UI consequently received proxy HTTP 503. This is not a CORS result.
 
 ## AI usage and data handling
 
 The implemented provider integration is Google Gemini through backend/app/ai_service.py, using the configured model and GEMINI_API_KEY. The repository does not establish that a provider request succeeds in the current deployment.
 
-- **Ball commentary:** the worker supplies stored delivery facts (such as innings/over/ball position, runs, extras and wicket status) and asks Gemini to choose short wording from constrained, verified options. It samples deliveries at the configured interval; other balls and provider failures use factual fallback text. Retries are budgeted and backed off.
+- **Ball commentary:** a database-polling background worker attempts Gemini for each persisted delivery, using stored ball facts (innings/over/ball position, runs, extras and wicket status) to choose short wording from constrained verified options. The worker does not block delivery persistence or WebSocket broadcast. Budget/provider failures store clearly labelled factual fallback and retry; an AI result is not guaranteed while budgets or provider service defer requests.
 - **Ask the Match:** the user question and relevant stored delivery facts are used to classify/word an answer. Final wording is selected from database-derived verified answer options. Unsupported statistics return an unavailable response; wording-generation failure can fall back to a verified local answer.
 - **Innings summaries:** completed-innings statistics and candidate highlights are computed from stored ball records. Gemini selects from supplied verified candidates; it is not given an external scorecard. Insufficient history and provider failures have explicit stored statuses/fallback behavior.
 - **Chat moderation:** submitted chat text is sent to the moderation classifier. Attempts are rate-limited and counted even when moderation rejects a message or the provider is unavailable. Provider errors do not establish that a message was accepted.
@@ -156,7 +161,9 @@ The application has shared PostgreSQL-backed Gemini budgets, request throttling 
 ## Known limitations and unverified behavior
 
 - demo is a synthetic simulator match; generated deliveries are random and are not real cricket events. The simulator only accepts demo matches.
-- No external cricket API, imported real fixtures, player data, fixture dates or venues are present in the current source model.
+- SportScore data is read through a backend proxy and is not persisted. The current UI mapper does not include player scorecards, squads or provider delivery commentary, so those are shown as unavailable.
+- Player statistics are grounded only for fictional demo players assigned to new demo deliveries. Old deliveries remain unattributed, and real provider matches have no player statistics.
+- The proxy cache is process-local, so multiple API instances do not share cache entries. Each instance can make its own provider request after cache expiry.
 - A running simulator depends on database configuration, direct session-stable SIMULATOR_DATABASE_URL, worker flags and process availability. Production worker health and long-term uptime are not guaranteed by the source.
 - Production AI provider success, moderation behavior, embedded-worker state, Redis availability and multi-instance fanout were not verified here.
 - The scoreboard only has team-level stored ball facts; batter/bowler cards, partnerships and real player attribution are unavailable from the current data model.
