@@ -112,8 +112,10 @@ def release_worker_lock(connection: Connection) -> None:
 def run_worker(stop: threading.Event | None = None) -> None:
     """Run with a direct connection. A second worker exits if the lock is held."""
     stop = stop or threading.Event()
-    direct = create_direct_engine()
+    direct = None
+    phase = "startup"
     try:
+        direct = create_direct_engine()
         verify_same_database(direct, engine)
         verify_session_locks(direct)
         with direct.connect() as connection:
@@ -127,6 +129,7 @@ def run_worker(stop: threading.Event | None = None) -> None:
                 verify_lock_owner(connection, LOCK_KEY, pid)
                 connection.commit()
                 log.info("Demo worker started")
+                phase = "delivery_transaction"
                 while not stop.is_set():
                     started = time.monotonic()
                     with Session(bind=connection) as db, db.begin():
@@ -134,10 +137,9 @@ def run_worker(stop: threading.Event | None = None) -> None:
                         verify_lock_owner(db, LOCK_KEY, pid)
                         append_delivery(db, DEMO_ID, random_delivery())
                     stop.wait(max(0, BALL_INTERVAL_SECONDS - (time.monotonic() - started)))
-            except Exception as exc:
+            except Exception:
                 # Ownership is uncertain after a connection or commit error.
                 connection.invalidate()
-                log.warning("Demo worker stopped (%s)", type(exc).__name__)
                 raise
             finally:
                 if acquired and not connection.invalidated:
@@ -147,8 +149,23 @@ def run_worker(stop: threading.Event | None = None) -> None:
                         connection.invalidate()
                         log.warning("Demo lock release failed; connection invalidated")
                 log.info("Demo worker stopped")
+    except Exception as exc:
+        original = getattr(exc, "orig", exc)
+        sqlstate = (
+            getattr(original, "sqlstate", None)
+            or getattr(original, "pgcode", None)
+            or "unavailable"
+        )
+        log.error(
+            "Demo worker failed phase=%s error_type=%s sqlstate=%s",
+            phase,
+            type(exc).__name__,
+            sqlstate,
+        )
+        raise
     finally:
-        direct.dispose()
+        if direct is not None:
+            direct.dispose()
 
 
 if __name__ == "__main__":
